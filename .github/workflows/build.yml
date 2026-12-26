@@ -1,0 +1,79 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android SDK 36
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKM="$(command -v sdkmanager || ls -d "$SDK_DIR/cmdline-tools/"*"/bin/sdkmanager" | sort -V | tail -n1)"
+          set +o pipefail
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: bash scripts/build.sh test
+
+      - name: Build APK (signed release if secrets set, else unsigned release)
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ -n "${KEYSTORE_B64}" ] && [ -n "${KEYSTORE_PASS}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASS}" ]; then
+            KS_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            export KEYSTORE_PATH="$KS_FILE"
+            bash scripts/build.sh release
+            rm -f "$KS_FILE"
+            APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            bash scripts/build.sh release-unsigned
+            APK="$(ls app/build/outputs/apk/release/*.apk | head -n1)"
+          fi
+          OUT_NAME="PhantomFetch-${GITHUB_REF_NAME}.apk"
+          cp "$APK" "out/$OUT_NAME"
+          (cd out && sha256sum "$OUT_NAME" > PhantomFetch-SHA256SUMS)
+          ls -lh out/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhantomFetch-apk
+          path: out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$GITHUB_REF_NAME" out/* --clobber \
+            || gh release create "$GITHUB_REF_NAME" out/* --generate-notes --verify-tag

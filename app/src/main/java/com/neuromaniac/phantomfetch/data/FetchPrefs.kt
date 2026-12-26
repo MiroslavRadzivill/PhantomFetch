@@ -1,0 +1,92 @@
+package com.neuromaniac.phantomfetch.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+
+data class FetchSettings(
+    val interceptEnabled: Boolean = true,
+    val pauseInterceptUntilMs: Long = 0L,
+    val networkPolicy: NetworkPolicy = NetworkPolicy.ANY,
+    val onlyWhileCharging: Boolean = false,
+    val autoResumeOnNetwork: Boolean = true,
+    val maxParallelFiles: Int = 2,
+    val maxThreadsPerFile: Int = 16,
+    val glassLevel: GlassLevel = GlassLevel.FULL,
+    val minSizeBytes: Long = 128L * 1024L,
+    val preferredQuality: String = "1080p",
+    val extraBlacklist: Set<String> = emptySet(),
+) {
+    fun isInterceptPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
+        pauseInterceptUntilMs > nowMs
+}
+
+class FetchPrefs(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("phantomfetch_prefs", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<FetchSettings> = _state.asStateFlow()
+
+    fun current(): FetchSettings = _state.value
+
+    fun update(transform: (FetchSettings) -> FetchSettings) {
+        val next = transform(_state.value)
+        prefs.edit()
+            .putBoolean("intercept_enabled", next.interceptEnabled)
+            .putLong("pause_intercept_until_ms", next.pauseInterceptUntilMs)
+            .putString("network_policy", next.networkPolicy.name)
+            .putBoolean("only_while_charging", next.onlyWhileCharging)
+            .putBoolean("auto_resume_on_network", next.autoResumeOnNetwork)
+            .putInt("max_parallel_files", next.maxParallelFiles.coerceIn(1, 3))
+            .putInt("max_threads_per_file", next.maxThreadsPerFile.coerceIn(1, 16))
+            .putString("glass_level", next.glassLevel.name)
+            .putLong("min_size_bytes", next.minSizeBytes.coerceAtLeast(0L))
+            .putString("preferred_quality", next.preferredQuality)
+            .putStringSet("extra_blacklist", next.extraBlacklist)
+            .apply()
+        _state.value = next
+    }
+
+    fun pauseInterceptFor10Minutes() {
+        update { it.copy(pauseInterceptUntilMs = System.currentTimeMillis() + 10L * 60L * 1000L) }
+    }
+
+    fun resumeInterceptNow() {
+        update { it.copy(pauseInterceptUntilMs = 0L) }
+    }
+
+    fun getDomainThreadCap(host: String): Int? {
+        val json = runCatching { JSONObject(prefs.getString("domain_caps", "{}") ?: "{}") }.getOrNull()
+            ?: return null
+        return if (json.has(host)) json.optInt(host, 4).coerceIn(1, 16) else null
+    }
+
+    fun setDomainThreadCap(host: String, cap: Int) {
+        val json = runCatching { JSONObject(prefs.getString("domain_caps", "{}") ?: "{}") }
+            .getOrDefault(JSONObject())
+        json.put(host, cap.coerceIn(1, 16))
+        prefs.edit().putString("domain_caps", json.toString()).apply()
+    }
+
+    private fun load(): FetchSettings = FetchSettings(
+        interceptEnabled = prefs.getBoolean("intercept_enabled", true),
+        pauseInterceptUntilMs = prefs.getLong("pause_intercept_until_ms", 0L),
+        networkPolicy = runCatching {
+            NetworkPolicy.valueOf(prefs.getString("network_policy", NetworkPolicy.ANY.name) ?: NetworkPolicy.ANY.name)
+        }.getOrDefault(NetworkPolicy.ANY),
+        onlyWhileCharging = prefs.getBoolean("only_while_charging", false),
+        autoResumeOnNetwork = prefs.getBoolean("auto_resume_on_network", true),
+        maxParallelFiles = prefs.getInt("max_parallel_files", 2).coerceIn(1, 3),
+        maxThreadsPerFile = prefs.getInt("max_threads_per_file", 16).coerceIn(1, 16),
+        glassLevel = runCatching {
+            GlassLevel.valueOf(prefs.getString("glass_level", GlassLevel.FULL.name) ?: GlassLevel.FULL.name)
+        }.getOrDefault(GlassLevel.FULL),
+        minSizeBytes = prefs.getLong("min_size_bytes", 128L * 1024L).coerceAtLeast(0L),
+        preferredQuality = prefs.getString("preferred_quality", "1080p") ?: "1080p",
+        extraBlacklist = prefs.getStringSet("extra_blacklist", emptySet())?.toSet() ?: emptySet(),
+    )
+}

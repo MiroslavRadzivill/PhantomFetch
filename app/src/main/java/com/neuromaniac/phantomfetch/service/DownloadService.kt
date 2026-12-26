@@ -1,0 +1,418 @@
+package com.neuromaniac.phantomfetch.service
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.neuromaniac.phantomfetch.PhantomFetchApp
+import com.neuromaniac.phantomfetch.data.DownloadStatus
+import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
+import com.neuromaniac.phantomfetch.data.FilenameSanitizer
+import com.neuromaniac.phantomfetch.engine.AdaptiveDownloader
+import com.neuromaniac.phantomfetch.engine.FileHostResolver
+import com.neuromaniac.phantomfetch.engine.HlsDownloader
+import com.neuromaniac.phantomfetch.engine.LinkExpiredException
+import com.neuromaniac.phantomfetch.engine.MediaPublisher
+import com.neuromaniac.phantomfetch.engine.NetworkLostException
+import com.neuromaniac.phantomfetch.engine.VideoExtractor
+import com.neuromaniac.phantomfetch.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class DownloadService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val lastNotifMs = ConcurrentHashMap<String, Long>()
+
+    private lateinit var app: PhantomFetchApp
+    private lateinit var notifManager: NotificationManager
+    private lateinit var httpClient: OkHttpClient
+    private lateinit var downloader: AdaptiveDownloader
+
+    override fun onCreate() {
+        super.onCreate()
+        app = applicationContext as PhantomFetchApp
+        notifManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        httpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        downloader = AdaptiveDownloader(httpClient, app.db.downloadDao(), app.db.chunkDao(), app.prefs)
+        createChannels()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: ACTION_PROCESS_QUEUE
+        val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
+
+        when (action) {
+            ACTION_PROCESS_QUEUE -> scheduleQueue()
+            ACTION_RESUME_WAITING -> {
+                if (app.prefs.current().autoResumeOnNetwork) {
+                    scope.launch {
+                        val waiting = app.db.downloadDao().getByStatus(DownloadStatus.WAITING_NETWORK)
+                        waiting.forEach { app.db.downloadDao().updateStatus(it.id, DownloadStatus.QUEUED) }
+                        scheduleQueue()
+                    }
+                }
+            }
+            ACTION_POLICY_BLOCKED -> {
+                scope.launch {
+                    activeJobs.keys.toList().forEach { id ->
+                        val task = app.db.downloadDao().getById(id) ?: return@forEach
+                        if (!task.forceOverridePolicy) {
+                            cancelFlags[id]?.set(true)
+                            activeJobs[id]?.cancel()
+                            app.db.downloadDao().updateStatus(id, DownloadStatus.WAITING_NETWORK)
+                            notifyWaiting(task)
+                        }
+                    }
+                    stopForegroundIfIdle()
+                }
+            }
+            ACTION_PAUSE_TASK -> if (taskId != null) {
+                cancelFlags[taskId]?.set(true)
+                activeJobs[taskId]?.cancel()
+                scope.launch {
+                    app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
+                    notifManager.cancel(taskId.hashCode())
+                    scheduleQueue()
+                }
+            }
+            ACTION_RESUME_TASK, ACTION_FORCE_START -> if (taskId != null) {
+                val force = action == ACTION_FORCE_START
+                scope.launch {
+                    val task = app.db.downloadDao().getById(taskId) ?: return@launch
+                    app.db.downloadDao().upsert(
+                        task.copy(
+                            status = DownloadStatus.QUEUED,
+                            forceOverridePolicy = force || task.forceOverridePolicy,
+                            errorMessage = null,
+                        ),
+                    )
+                    scheduleQueue()
+                }
+            }
+            ACTION_CANCEL_TASK -> if (taskId != null) {
+                cancelFlags[taskId]?.set(true)
+                activeJobs[taskId]?.cancel()
+                scope.launch {
+                    val task = app.db.downloadDao().getById(taskId)
+                    if (task != null) {
+                        File(task.partPath).parentFile?.deleteRecursively()
+                    }
+                    app.db.downloadDao().deleteById(taskId)
+                    notifManager.cancel(taskId.hashCode())
+                    scheduleQueue()
+                }
+            }
+            ACTION_PAUSE_INTERCEPT_10M -> {
+                app.prefs.pauseInterceptFor10Minutes()
+                FetchTileService.requestRefresh(this)
+                stopForegroundIfIdle()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun scheduleQueue() {
+        scope.launch {
+            val maxParallel = app.prefs.current().maxParallelFiles.coerceIn(1, 3)
+            val queued = app.db.downloadDao().getByStatus(DownloadStatus.QUEUED)
+            for (task in queued) {
+                if (activeJobs.size >= maxParallel) break
+                if (activeJobs.containsKey(task.id)) continue
+                if (!app.networkWatchdog.isAllowedNow(task.forceOverridePolicy)) {
+                    app.db.downloadDao().updateStatus(task.id, DownloadStatus.WAITING_NETWORK)
+                    notifyWaiting(task)
+                    continue
+                }
+                startForegroundCompat("Загрузка (${activeJobs.size + 1}): ${task.fileName}")
+                val flag = AtomicBoolean(false)
+                cancelFlags[task.id] = flag
+                val job = scope.launch { runTask(task, flag) }
+                activeJobs[task.id] = job
+            }
+            stopForegroundIfIdle()
+        }
+    }
+
+    private suspend fun runTask(initialTask: DownloadTaskEntity, cancelled: AtomicBoolean) {
+        var task = initialTask
+        try {
+            app.db.downloadDao().updateStatus(task.id, DownloadStatus.RUNNING)
+
+            // Resolve file hosts transparently before downloading.
+            if (FileHostResolver.canResolve(task.url)) {
+                FileHostResolver.resolve(task.url, httpClient)?.let { resolved ->
+                    task = task.copy(url = resolved.directUrl)
+                    app.db.downloadDao().upsert(task)
+                }
+            }
+
+            val finalFile = if (task.isHls || HlsDownloader.isHlsUrl(task.url)) {
+                val segDir = File(File(task.partPath).parentFile, "hls_segs")
+                val outTs = File(File(task.partPath).parentFile, "${task.fileName}.ts")
+                HlsDownloader.download(
+                    playlistUrl = task.url,
+                    headers = downloader.parseHeaders(task.headersJson),
+                    outputDir = segDir,
+                    outputFile = outTs,
+                    client = httpClient,
+                    cancelled = cancelled,
+                    onProgress = { bytes, done, total ->
+                        val syntheticTotal = if (done > 0) (bytes * total) / done else -1L
+                        app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, 0L)
+                        notifyProgress(task.id, task.fileName, bytes, syntheticTotal, 0L)
+                    },
+                )
+            } else {
+                try {
+                    downloader.download(task, cancelled) { downloaded, total, speed ->
+                        app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                        notifyProgress(task.id, task.fileName, downloaded, total, speed)
+                    }
+                } catch (expired: LinkExpiredException) {
+                    if (VideoExtractor.isSupportedUrl(task.originalUrl)) {
+                        val reextracted = VideoExtractor.extract(task.originalUrl, httpClient)
+                        val replacement = reextracted?.streams?.firstOrNull()
+                        if (replacement != null) {
+                            task = task.copy(url = replacement.url)
+                            app.db.downloadDao().upsert(task)
+                            downloader.download(task, cancelled) { downloaded, total, speed ->
+                                app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                                notifyProgress(task.id, task.fileName, downloaded, total, speed)
+                            }
+                        } else {
+                            throw expired
+                        }
+                    } else {
+                        throw expired
+                    }
+                }
+            }
+
+            val current = app.db.downloadDao().getById(task.id) ?: task
+            val sanitizedName = FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType)
+            val publishedUri = MediaPublisher.publish(
+                context = this,
+                sourceFile = finalFile,
+                fileName = sanitizedName,
+                mimeType = current.mimeType,
+                subDir = current.subDir,
+            )
+            // Clean staging dir after successful MediaStore publication.
+            finalFile.parentFile?.deleteRecursively()
+            app.db.downloadDao().upsert(
+                current.copy(
+                    fileName = sanitizedName,
+                    publishedUri = publishedUri.toString(),
+                    status = DownloadStatus.COMPLETED,
+                    speedBps = 0L,
+                    errorMessage = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            notifyCompleted(current.id, sanitizedName)
+        } catch (_: CancellationException) {
+            // Pause/cancel handler updates status.
+        } catch (net: NetworkLostException) {
+            app.db.downloadDao().upsert(
+                task.copy(
+                    status = if (app.prefs.current().autoResumeOnNetwork) DownloadStatus.WAITING_NETWORK else DownloadStatus.FAILED,
+                    speedBps = 0L,
+                    errorMessage = net.message,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            if (app.prefs.current().autoResumeOnNetwork) notifyWaiting(task)
+        } catch (t: Throwable) {
+            app.db.downloadDao().upsert(
+                task.copy(
+                    status = DownloadStatus.FAILED,
+                    speedBps = 0L,
+                    errorMessage = t.message ?: "Ошибка загрузки",
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        } finally {
+            activeJobs.remove(task.id)
+            cancelFlags.remove(task.id)
+            lastNotifMs.remove(task.id)
+            scheduleQueue()
+        }
+    }
+
+    private fun notifyProgress(id: String, name: String, downloaded: Long, total: Long, speedBps: Long) {
+        val now = System.currentTimeMillis()
+        val prev = lastNotifMs[id] ?: 0L
+        // Throttle notification updates to <= 4 Hz.
+        if (now - prev < 250L) return
+        lastNotifMs[id] = now
+
+        val percent = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else -1
+        val speedText = if (speedBps > 0L) " • ${formatBytes(speedBps)}/с" else ""
+        val sizeText = if (total > 0L) "${formatBytes(downloaded)} / ${formatBytes(total)}$speedText" else "${formatBytes(downloaded)}$speedText"
+
+        val pausePi = actionPendingIntent(id, ACTION_PAUSE_TASK, 1)
+        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2)
+        val pauseInterceptPi = actionPendingIntent("global", ACTION_PAUSE_INTERCEPT_10M, 3)
+
+        val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(name)
+            .setContentText(sizeText)
+            .setContentIntent(openAppIntent())
+            .setOngoing(true)
+            .setSilent(true)
+            .setProgress(100, if (percent >= 0) percent else 0, percent < 0)
+            .addAction(0, "Пауза", pausePi)
+            .addAction(0, "Отмена", cancelPi)
+            .addAction(0, "Пауза 10м", pauseInterceptPi)
+            .build()
+        notifManager.notify(id.hashCode(), notif)
+    }
+
+    private fun notifyWaiting(task: DownloadTaskEntity) {
+        val forcePi = actionPendingIntent(task.id, ACTION_FORCE_START, 4)
+        val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Ожидает сеть: ${task.fileName}")
+            .setContentText("Продолжится автоматически")
+            .setContentIntent(openAppIntent())
+            .setSilent(true)
+            .addAction(0, "Скачать сейчас", forcePi)
+            .build()
+        notifManager.notify(task.id.hashCode(), notif)
+    }
+
+    private fun notifyCompleted(id: String, name: String) {
+        val notif = NotificationCompat.Builder(this, CHANNEL_DONE)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Скачано")
+            .setContentText(name)
+            .setContentIntent(openAppIntent())
+            .setAutoCancel(true)
+            .build()
+        notifManager.notify(id.hashCode(), notif)
+    }
+
+    private fun actionPendingIntent(taskId: String, action: String, salt: Int): PendingIntent {
+        val intent = Intent(this, DownloadService::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getService(
+            this,
+            (taskId.hashCode() * 31) + salt,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun startForegroundCompat(text: String) {
+        val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("PhantomFetch")
+            .setContentText(text)
+            .setContentIntent(openAppIntent())
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(FG_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(FG_NOTIF_ID, notif)
+        }
+    }
+
+    private fun stopForegroundIfIdle() {
+        if (activeJobs.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun createChannels() {
+        val progress = NotificationChannel(CHANNEL_PROGRESS, "Активные загрузки", NotificationManager.IMPORTANCE_LOW)
+        val done = NotificationChannel(CHANNEL_DONE, "Завершённые загрузки", NotificationManager.IMPORTANCE_DEFAULT)
+        notifManager.createNotificationChannel(progress)
+        notifManager.createNotificationChannel(done)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_PROCESS_QUEUE = "com.neuromaniac.phantomfetch.PROCESS_QUEUE"
+        const val ACTION_RESUME_WAITING = "com.neuromaniac.phantomfetch.RESUME_WAITING"
+        const val ACTION_POLICY_BLOCKED = "com.neuromaniac.phantomfetch.POLICY_BLOCKED"
+        const val ACTION_PAUSE_TASK = "com.neuromaniac.phantomfetch.PAUSE_TASK"
+        const val ACTION_RESUME_TASK = "com.neuromaniac.phantomfetch.RESUME_TASK"
+        const val ACTION_FORCE_START = "com.neuromaniac.phantomfetch.FORCE_START"
+        const val ACTION_CANCEL_TASK = "com.neuromaniac.phantomfetch.CANCEL_TASK"
+        const val ACTION_PAUSE_INTERCEPT_10M = "com.neuromaniac.phantomfetch.PAUSE_INTERCEPT_10M"
+        const val EXTRA_TASK_ID = "task_id"
+
+        private const val CHANNEL_PROGRESS = "pf_progress"
+        private const val CHANNEL_DONE = "pf_done"
+        private const val FG_NOTIF_ID = 4201
+
+        fun start(context: Context, action: String, taskId: String? = null) {
+            val intent = Intent(context, DownloadService::class.java).apply {
+                this.action = action
+                if (taskId != null) putExtra(EXTRA_TASK_ID, taskId)
+            }
+            if (action == ACTION_PROCESS_QUEUE || action == ACTION_RESUME_TASK || action == ACTION_FORCE_START) {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+            } else {
+                runCatching { context.startService(intent) }
+            }
+        }
+
+        fun formatBytes(bytes: Long): String {
+            if (bytes < 0L) return "—"
+            val kb = bytes / 1024.0
+            val mb = kb / 1024.0
+            val gb = mb / 1024.0
+            return when {
+                gb >= 1.0 -> "%.2f ГБ".format(gb)
+                mb >= 1.0 -> "%.1f МБ".format(mb)
+                kb >= 1.0 -> "%.0f КБ".format(kb)
+                else -> "$bytes Б"
+            }
+        }
+    }
+}
