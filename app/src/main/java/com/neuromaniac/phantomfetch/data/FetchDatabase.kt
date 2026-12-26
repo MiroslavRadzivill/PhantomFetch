@@ -80,7 +80,7 @@ interface ChunkDao {
 
 @Database(
     entities = [DownloadTaskEntity::class, DownloadChunkEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(FetchConverters::class)
@@ -98,7 +98,7 @@ abstract class FetchDatabase : RoomDatabase() {
                     context.applicationContext,
                     FetchDatabase::class.java,
                     "phantomfetch.db",
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration(true).build().also { instance = it }
             }
     }
 }

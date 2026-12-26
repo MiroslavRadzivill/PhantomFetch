@@ -40,6 +40,21 @@ android {
         }
     }
 
+    flavorDimensions += "engine"
+    productFlavors {
+        create("lite") {
+            dimension = "engine"
+            buildConfigField("boolean", "HAS_YTDLP", "false")
+        }
+        create("full") {
+            dimension = "engine"
+            buildConfigField("boolean", "HAS_YTDLP", "true")
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -91,6 +106,8 @@ dependencies {
     implementation(libs.haze)
     implementation(libs.media3.muxer)
     implementation(libs.media3.common)
+    "fullImplementation"(libs.youtubedl.library)
+    "fullImplementation"(libs.youtubedl.ffmpeg)
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
     testImplementation(libs.junit)

@@ -54,6 +54,7 @@ data class DownloadTaskEntity(
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val errorMessage: String? = null,
     val isHls: Boolean = false,
+    val useYtDlp: Boolean = false,
     val isFromIntercept: Boolean = false,
     val forceOverridePolicy: Boolean = false,
     val priority: Int = 0,

@@ -56,6 +56,17 @@ object VideoExtractor {
             l.contains("likee.video/") || l.contains("likee.com/")
     }
 
+    fun isYtDlpPlatformUrl(url: String): Boolean {
+        val l = url.lowercase()
+        return l.contains("youtube.com/") || l.contains("youtu.be/") ||
+            l.contains("instagram.com/") || l.contains("facebook.com/") ||
+            l.contains("twitch.tv/") || l.contains("reddit.com/") ||
+            l.contains("v.redd.it/") || l.contains("pinterest.") ||
+            l.contains("dzen.ru/") || l.contains("ok.ru/") ||
+            l.contains("bilibili.com/") || l.contains("vimeo.com/") ||
+            l.contains("dailymotion.com/") || l.contains("soundcloud.com/")
+    }
+
     fun extract(url: String, client: OkHttpClient): ExtractedMedia? {
         val l = url.lowercase()
         return when {

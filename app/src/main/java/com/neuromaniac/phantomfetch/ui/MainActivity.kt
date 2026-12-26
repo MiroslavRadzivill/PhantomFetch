@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, "Уже в очереди: ${existing.fileName}", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            if (VideoExtractor.isSupportedUrl(url)) {
+            if (VideoExtractor.isSupportedUrl(url) || VideoExtractor.isYtDlpPlatformUrl(url)) {
                 startActivity(
                     Intent(this@MainActivity, ShareActivity::class.java).apply {
                         action = Intent.ACTION_SEND
@@ -785,6 +785,79 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
                         }
                     }
                 }
+            }
+        }
+        item {
+            YtDlpSettingsCard(app = app, glassLevel = glassLevel)
+        }
+    }
+}
+
+@Composable
+private fun YtDlpSettingsCard(app: PhantomFetchApp, glassLevel: GlassLevel) {
+    val scope = rememberCoroutineScope()
+    var ver by remember { mutableStateOf<String?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val hasYtDlp = com.neuromaniac.phantomfetch.engine.YtDlpEngine.isAvailable
+
+    LaunchedEffect(hasYtDlp) {
+        if (hasYtDlp) {
+            ver = withContext(Dispatchers.IO) {
+                com.neuromaniac.phantomfetch.engine.YtDlpEngine.version(app)
+            }
+        }
+    }
+
+    GlassCard(glassLevel = glassLevel, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Движок yt-dlp", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
+            if (!hasYtDlp) {
+                Text(
+                    "Не встроен (установлена лёгкая версия lite). Для YouTube, Instagram и упрямых площадок ставь сборку full.",
+                    color = FetchPalette.TextSecondary,
+                    fontSize = 12.sp,
+                )
+            } else {
+                Text(
+                    "Версия: ${ver ?: "инициализация при первом запуске"}",
+                    color = FetchPalette.TextSecondary,
+                    fontSize = 13.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
+                        onClick = {
+                            busy = true
+                            statusText = "Обновляю..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    com.neuromaniac.phantomfetch.engine.YtDlpEngine.update(app, nightly = false)
+                                }
+                                busy = false
+                                statusText = res.getOrElse { "Ошибка: ${it.message}" }
+                                ver = withContext(Dispatchers.IO) { com.neuromaniac.phantomfetch.engine.YtDlpEngine.version(app) }
+                            }
+                        },
+                    ) { Text("Обновить") }
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            statusText = "Обновляю nightly..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    com.neuromaniac.phantomfetch.engine.YtDlpEngine.update(app, nightly = true)
+                                }
+                                busy = false
+                                statusText = res.getOrElse { "Ошибка: ${it.message}" }
+                                ver = withContext(Dispatchers.IO) { com.neuromaniac.phantomfetch.engine.YtDlpEngine.version(app) }
+                            }
+                        },
+                    ) { Text("Nightly") }
+                }
+                statusText?.let { Text(it, color = FetchPalette.AccentCyan, fontSize = 12.sp) }
             }
         }
     }

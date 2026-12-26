@@ -22,6 +22,7 @@ import com.neuromaniac.phantomfetch.engine.LinkExpiredException
 import com.neuromaniac.phantomfetch.engine.MediaPublisher
 import com.neuromaniac.phantomfetch.engine.NetworkLostException
 import com.neuromaniac.phantomfetch.engine.VideoExtractor
+import com.neuromaniac.phantomfetch.engine.YtDlpEngine
 import com.neuromaniac.phantomfetch.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +96,7 @@ class DownloadService : Service() {
             }
             ACTION_PAUSE_TASK -> if (taskId != null) {
                 cancelFlags[taskId]?.set(true)
+                YtDlpEngine.cancel(taskId)
                 activeJobs[taskId]?.cancel()
                 scope.launch {
                     app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
@@ -118,6 +120,7 @@ class DownloadService : Service() {
             }
             ACTION_CANCEL_TASK -> if (taskId != null) {
                 cancelFlags[taskId]?.set(true)
+                YtDlpEngine.cancel(taskId)
                 activeJobs[taskId]?.cancel()
                 scope.launch {
                     val task = app.db.downloadDao().getById(taskId)
@@ -161,8 +164,12 @@ class DownloadService : Service() {
             var mime: String? = null
             var headersJson = "{}"
             var isHls = HlsDownloader.isHlsUrl(url)
+            var useYtDlp = false
 
-            if (VideoExtractor.isSupportedUrl(url)) {
+            if (VideoExtractor.isYtDlpPlatformUrl(url) && YtDlpEngine.isAvailable) {
+                useYtDlp = true
+                mime = "video/mp4"
+            } else if (VideoExtractor.isSupportedUrl(url)) {
                 val extracted = runCatching { VideoExtractor.extract(url, httpClient) }.getOrNull()
                 val best = extracted?.streams?.firstOrNull { !it.isAudioOnly } ?: extracted?.streams?.firstOrNull()
                 if (extracted != null && best != null) {
@@ -171,16 +178,28 @@ class DownloadService : Service() {
                     mime = best.mimeType
                     headersJson = org.json.JSONObject(best.headers).toString()
                     isHls = best.isHls
+                } else if (YtDlpEngine.isAvailable) {
+                    useYtDlp = true
+                    mime = "video/mp4"
                 } else {
                     val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
                         .setSmallIcon(android.R.drawable.stat_notify_error)
                         .setContentTitle("Не удалось достать видео")
-                        .setContentText("Нужен yt-dlp модуль или куки")
+                        .setContentText("Нужна сборка full с yt-dlp или куки")
                         .setAutoCancel(true)
                         .build()
                     notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
                     return
                 }
+            } else if (VideoExtractor.isYtDlpPlatformUrl(url)) {
+                val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentTitle("Нужна сборка PhantomFetch full")
+                    .setContentText("Для этой площадки требуется yt-dlp")
+                    .setAutoCancel(true)
+                    .build()
+                notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
+                return
             }
 
             val canonical = FetchBridgeProvider.canonicalizeUrl(streamUrl)
@@ -201,6 +220,7 @@ class DownloadService : Service() {
                         partPath = File(stagingDir, "$fileName.part").absolutePath,
                         headersJson = headersJson,
                         isHls = isHls,
+                        useYtDlp = useYtDlp,
                         status = DownloadStatus.QUEUED,
                     ),
                 )
@@ -239,14 +259,32 @@ class DownloadService : Service() {
             app.db.downloadDao().updateStatus(task.id, DownloadStatus.RUNNING)
 
             // Resolve file hosts transparently before downloading.
-            if (FileHostResolver.canResolve(task.url)) {
+            if (!task.useYtDlp && FileHostResolver.canResolve(task.url)) {
                 FileHostResolver.resolve(task.url, httpClient)?.let { resolved ->
                     task = task.copy(url = resolved.directUrl)
                     app.db.downloadDao().upsert(task)
                 }
             }
 
-            val finalFile = if (task.isHls || HlsDownloader.isHlsUrl(task.url)) {
+            val finalFile = if (task.useYtDlp && YtDlpEngine.isAvailable) {
+                val outDir = File(File(task.partPath).parentFile, "ytdlp").apply { mkdirs() }
+                val res = YtDlpEngine.download(
+                    context = this,
+                    url = task.originalUrl,
+                    outputDir = outDir,
+                    preferredQuality = app.prefs.current().preferredQuality,
+                    processId = task.id,
+                    onProgress = { pct, line ->
+                        if (!cancelled.get()) {
+                            notifyYtDlpProgress(task.id, task.fileName, pct, line)
+                        }
+                    },
+                )
+                val produced = res.getOrThrow()
+                task = task.copy(fileName = produced.name, mimeType = "video/mp4", totalBytes = produced.length(), downloadedBytes = produced.length())
+                app.db.downloadDao().upsert(task)
+                produced
+            } else if (task.isHls || HlsDownloader.isHlsUrl(task.url)) {
                 val segDir = File(File(task.partPath).parentFile, "hls_segs")
                 val outTs = File(File(task.partPath).parentFile, "${task.fileName}.ts")
                 HlsDownloader.download(
@@ -366,6 +404,29 @@ class DownloadService : Service() {
             .addAction(0, "Пауза", pausePi)
             .addAction(0, "Отмена", cancelPi)
             .addAction(0, "Пауза 10м", pauseInterceptPi)
+            .build()
+        notifManager.notify(id.hashCode(), notif)
+    }
+
+    private fun notifyYtDlpProgress(id: String, name: String, percent: Float, line: String) {
+        val now = System.currentTimeMillis()
+        val prev = lastNotifMs[id] ?: 0L
+        if (now - prev < 250L) return
+        lastNotifMs[id] = now
+
+        val pct = percent.toInt().coerceIn(0, 100)
+        val pausePi = actionPendingIntent(id, ACTION_PAUSE_TASK, 1)
+        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2)
+        val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(name)
+            .setContentText(line.take(80).ifBlank { "$pct%" })
+            .setContentIntent(openAppIntent())
+            .setOngoing(true)
+            .setSilent(true)
+            .setProgress(100, pct, percent <= 0f)
+            .addAction(0, "Пауза", pausePi)
+            .addAction(0, "Отмена", cancelPi)
             .build()
         notifManager.notify(id.hashCode(), notif)
     }

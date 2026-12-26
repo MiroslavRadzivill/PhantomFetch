@@ -81,9 +81,16 @@ class ShareActivity : ComponentActivity() {
         }
 
         val app = applicationContext as PhantomFetchApp
-        if (!VideoExtractor.isSupportedUrl(url)) {
+        val needsYtDlp = VideoExtractor.isYtDlpPlatformUrl(url)
+        if (!VideoExtractor.isSupportedUrl(url) && !needsYtDlp) {
             enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))
             Toast.makeText(this, "PhantomFetch: добавлено в очередь", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        if (needsYtDlp && YtDlpEngine.isAvailable) {
+            enqueueDirect(app, url, null, "video/mp4", emptyMap(), false, originalUrl = url, useYtDlp = true)
+            Toast.makeText(this, "yt-dlp: добавлено в очередь", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -96,6 +103,11 @@ class ShareActivity : ComponentActivity() {
                 var error by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(url) {
+                    if (needsYtDlp && !YtDlpEngine.isAvailable) {
+                        loading = false
+                        error = "Для этой площадки нужна сборка PhantomFetch full (с yt-dlp)."
+                        return@LaunchedEffect
+                    }
                     val result = withContext(Dispatchers.IO) {
                         runCatching { VideoExtractor.extract(url, OkHttpClient()) }.getOrNull()
                     }
@@ -117,9 +129,14 @@ class ShareActivity : ComponentActivity() {
                         }
                         loading = false
                         media = result
+                    } else if (YtDlpEngine.isAvailable) {
+                        enqueueDirect(app, url, null, "video/mp4", emptyMap(), false, originalUrl = url, useYtDlp = true)
+                        Toast.makeText(this@ShareActivity, "Передано в yt-dlp", Toast.LENGTH_SHORT).show()
+                        finish()
+                        return@LaunchedEffect
                     } else {
                         loading = false
-                        error = "Сайт не отдал поток напрямую (возможна защита или нужен VPN/куки)."
+                        error = "Сайт не отдал поток напрямую (нужна сборка full с yt-dlp или VPN/куки)."
                     }
                 }
 
@@ -205,6 +222,7 @@ class ShareActivity : ComponentActivity() {
         headers: Map<String, String>,
         isHls: Boolean,
         originalUrl: String = streamUrl,
+        useYtDlp: Boolean = false,
     ) {
         lifecycleScope.launch(Dispatchers.IO) {
             val fileName = FilenameSanitizer.sanitize(title, streamUrl, mimeType)
@@ -222,6 +240,7 @@ class ShareActivity : ComponentActivity() {
                 partPath = File(stagingDir, "$fileName.part").absolutePath,
                 headersJson = JSONObject(headers).toString(),
                 isHls = isHls,
+                useYtDlp = useYtDlp,
                 status = DownloadStatus.QUEUED,
             )
             app.db.downloadDao().upsert(task)

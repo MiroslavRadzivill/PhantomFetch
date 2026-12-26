@@ -4,19 +4,22 @@ set -euo pipefail
 mode="${1:-release}"
 case "$mode" in
   test)
-    ./gradlew testDebugUnitTest --no-daemon --stacktrace
+    ./gradlew testLiteDebugUnitTest --no-daemon --stacktrace
     ;;
-  release)
-    ./gradlew assembleRelease --no-daemon --stacktrace
+  lite)
+    ./gradlew assembleLiteRelease --no-daemon --stacktrace
     ;;
-  release-unsigned)
-    ./gradlew assembleRelease --no-daemon --stacktrace
+  full)
+    ./gradlew assembleFullRelease --no-daemon --stacktrace
+    ;;
+  release|release-unsigned)
+    ./gradlew assembleLiteRelease assembleFullRelease --no-daemon --stacktrace
     ;;
   debug)
-    ./gradlew assembleDebug --no-daemon --stacktrace
+    ./gradlew assembleLiteDebug --no-daemon --stacktrace
     ;;
   *)
-    echo "Usage: scripts/build.sh [test|release|release-unsigned|debug]" >&2
+    echo "Usage: scripts/build.sh [test|lite|full|release|debug]" >&2
     exit 2
     ;;
 esac
