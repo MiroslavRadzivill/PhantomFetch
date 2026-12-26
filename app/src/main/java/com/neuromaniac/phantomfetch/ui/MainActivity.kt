@@ -1,6 +1,7 @@
 package com.neuromaniac.phantomfetch.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -82,6 +84,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -498,6 +501,9 @@ private fun QueueCard(
         DownloadStatus.COMPLETED -> "Готово"
     }
 
+    val context = LocalContext.current
+    var expandError by remember { mutableStateOf(false) }
+
     GlassCard(glassLevel = glassLevel, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -526,14 +532,44 @@ private fun QueueCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(enabled = task.status == DownloadStatus.FAILED) { expandError = !expandError },
+                ) {
                     val sizeLine = buildString {
                         append(DownloadService.formatBytes(task.downloadedBytes))
                         if (task.totalBytes > 0L) append(" / ${DownloadService.formatBytes(task.totalBytes)}")
                         if (task.speedBps > 0L) append(" • ${DownloadService.formatBytes(task.speedBps)}/с")
                     }
                     Text(sizeLine, color = FetchPalette.TextSecondary, fontSize = 12.sp)
-                    Text(statusText, color = statusColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        statusText,
+                        color = statusColor,
+                        fontSize = 11.sp,
+                        maxLines = if (expandError) 10 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (expandError && task.status == DownloadStatus.FAILED) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("error", statusText))
+                                Toast.makeText(context, "Ошибка скопирована", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Скопировать ошибку",
+                                tint = FetchPalette.AccentCyan,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Скопировать ошибку", color = FetchPalette.AccentCyan, fontSize = 11.sp)
+                        }
+                    }
                 }
                 Row {
                     when (task.status) {
@@ -795,6 +831,7 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
 
 @Composable
 private fun YtDlpSettingsCard(app: PhantomFetchApp, glassLevel: GlassLevel) {
+    val cfg by app.prefs.state.collectAsState()
     val scope = rememberCoroutineScope()
     var ver by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -858,6 +895,25 @@ private fun YtDlpSettingsCard(app: PhantomFetchApp, glassLevel: GlassLevel) {
                     ) { Text("Nightly") }
                 }
                 statusText?.let { Text(it, color = FetchPalette.AccentCyan, fontSize = 12.sp) }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Игнорировать ошибки SSL", color = FetchPalette.TextPrimary, fontSize = 13.sp)
+                        Text(
+                            "Только если мешает VPN или фильтр",
+                            color = FetchPalette.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = cfg.ytDlpIgnoreSsl,
+                        onCheckedChange = { v -> app.prefs.update { it.copy(ytDlpIgnoreSsl = v) } },
+                    )
+                }
             }
         }
     }

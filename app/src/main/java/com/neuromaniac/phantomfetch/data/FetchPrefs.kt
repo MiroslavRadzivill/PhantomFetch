@@ -20,6 +20,7 @@ data class FetchSettings(
     val preferredQuality: String = "1080p",
     val autoDownloadBest: Boolean = true,
     val clipboardPromptEnabled: Boolean = true,
+    val ytDlpIgnoreSsl: Boolean = false,
     val extraBlacklist: Set<String> = emptySet(),
 ) {
     fun isInterceptPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -50,6 +51,7 @@ class FetchPrefs(context: Context) {
             .putString("preferred_quality", next.preferredQuality)
             .putBoolean("auto_download_best", next.autoDownloadBest)
             .putBoolean("clipboard_prompt_enabled", next.clipboardPromptEnabled)
+            .putBoolean("ytdlp_ignore_ssl", next.ytDlpIgnoreSsl)
             .putStringSet("extra_blacklist", next.extraBlacklist)
             .apply()
         _state.value = next
@@ -93,6 +95,7 @@ class FetchPrefs(context: Context) {
         preferredQuality = prefs.getString("preferred_quality", "1080p") ?: "1080p",
         autoDownloadBest = prefs.getBoolean("auto_download_best", true),
         clipboardPromptEnabled = prefs.getBoolean("clipboard_prompt_enabled", true),
+        ytDlpIgnoreSsl = prefs.getBoolean("ytdlp_ignore_ssl", false),
         extraBlacklist = prefs.getStringSet("extra_blacklist", emptySet())?.toSet() ?: emptySet(),
     )
 }

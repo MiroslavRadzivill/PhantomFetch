@@ -17,6 +17,7 @@ object YtDlpEngine {
         outputDir: File,
         preferredQuality: String,
         processId: String,
+        ignoreSslErrors: Boolean = false,
         onProgress: (percent: Float, line: String) -> Unit,
     ): Result<File> = Result.failure(UnsupportedOperationException("Установлена версия lite без yt-dlp"))
 

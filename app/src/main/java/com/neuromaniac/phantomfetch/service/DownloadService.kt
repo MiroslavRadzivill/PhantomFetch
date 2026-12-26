@@ -274,6 +274,7 @@ class DownloadService : Service() {
                     outputDir = outDir,
                     preferredQuality = app.prefs.current().preferredQuality,
                     processId = task.id,
+                    ignoreSslErrors = app.prefs.current().ytDlpIgnoreSsl,
                     onProgress = { pct, line ->
                         if (!cancelled.get()) {
                             notifyYtDlpProgress(task.id, task.fileName, pct, line)
