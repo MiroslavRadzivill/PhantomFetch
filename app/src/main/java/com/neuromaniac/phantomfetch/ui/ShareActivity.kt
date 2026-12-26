@@ -11,13 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,9 +55,12 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Translucent glass share/view handler: extracts streams for supported video platforms
- * (TikTok/X/VK/Rutube/Likee) or immediately enqueues direct files/HLS without forcing
- * a full jump into MainActivity.
+ * Translucent share/view handler:
+ * - Direct files/HLS: immediately enqueues with zero UI clicks.
+ * - Video platforms (TikTok/X/VK/Rutube/Likee): if autoDownloadBest is ON, starts the best
+ *   clean video stream right away (1-tap!) instead of forcing another picker screen.
+ * - High-contrast dark sheet scrim so text is always crisp over bright videos.
+ * - Never saves raw HTML page junk when a platform extraction fails.
  */
 class ShareActivity : ComponentActivity() {
 
@@ -86,6 +88,7 @@ class ShareActivity : ComponentActivity() {
             return
         }
 
+        val autoBest = app.prefs.current().autoDownloadBest
         setContent {
             PhantomFetchTheme {
                 var loading by remember { mutableStateOf(true) }
@@ -96,31 +99,52 @@ class ShareActivity : ComponentActivity() {
                     val result = withContext(Dispatchers.IO) {
                         runCatching { VideoExtractor.extract(url, OkHttpClient()) }.getOrNull()
                     }
-                    loading = false
-                    if (result != null) media = result else error = "Не удалось извлечь поток"
+                    if (result != null) {
+                        val bestVideo = result.streams.firstOrNull { !it.isAudioOnly } ?: result.streams.firstOrNull()
+                        if (autoBest && bestVideo != null) {
+                            enqueueDirect(app, bestVideo.url, result.title, bestVideo.mimeType, bestVideo.headers, bestVideo.isHls, originalUrl = url)
+                            Toast.makeText(this@ShareActivity, "${result.platform}: скачиваю лучшее качество", Toast.LENGTH_SHORT).show()
+                            finish()
+                            return@LaunchedEffect
+                        }
+                        if (autoBest && result.slideshowImageUrls.isNotEmpty()) {
+                            result.slideshowImageUrls.forEachIndexed { idx, imgUrl ->
+                                enqueueDirect(app, imgUrl, "${result.title}_$idx.jpg", "image/jpeg", emptyMap(), false, originalUrl = url)
+                            }
+                            Toast.makeText(this@ShareActivity, "Скачиваю фото (${result.slideshowImageUrls.size})", Toast.LENGTH_SHORT).show()
+                            finish()
+                            return@LaunchedEffect
+                        }
+                        loading = false
+                        media = result
+                    } else {
+                        loading = false
+                        error = "Сайт не отдал поток напрямую (возможна защита или нужен VPN/куки)."
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(Color(0x66000000))
                         .clickable { finish() }
-                        .padding(20.dp),
+                        .padding(16.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     GlassCard(
                         glassLevel = app.prefs.current().glassLevel,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xD9101218), RoundedCornerShape(24.dp))
+                            .background(Color(0xF2101218), RoundedCornerShape(24.dp))
                             .clickable(enabled = false) { },
                         cornerRadius = 24.dp,
                     ) {
-                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             when {
                                 loading -> {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         CircularProgressIndicator(color = FetchPalette.AccentCyan)
-                                        Text("Разбираем ссылку...", color = FetchPalette.TextPrimary)
+                                        Text("Достаём видео...", color = FetchPalette.TextPrimary, fontSize = 15.sp)
                                     }
                                 }
                                 media != null -> {
@@ -142,6 +166,7 @@ class ShareActivity : ComponentActivity() {
                                                 Toast.makeText(this@ShareActivity, "Слайдшоу (${m.slideshowImageUrls.size} фото) добавлено", Toast.LENGTH_SHORT).show()
                                                 finish()
                                             },
+                                            colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Text("Скачать фото (${m.slideshowImageUrls.size})")
@@ -149,13 +174,19 @@ class ShareActivity : ComponentActivity() {
                                     }
                                 }
                                 else -> {
-                                    Text(error ?: "Ошибка", color = FetchPalette.AccentRose)
+                                    Text("Не удалось достать видео", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                    Text(error ?: "Ошибка", color = FetchPalette.TextSecondary, fontSize = 13.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = {
-                                            enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))
+                                        Button(
+                                            onClick = { finish() },
+                                            colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
+                                        ) { Text("Закрыть") }
+                                        TextButton(onClick = {
+                                            val clip = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            clip.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
+                                            Toast.makeText(this@ShareActivity, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
                                             finish()
-                                        }) { Text("Качать как файл") }
-                                        TextButton(onClick = { finish() }) { Text("Закрыть") }
+                                        }) { Text("Копировать ссылку", color = FetchPalette.TextSecondary) }
                                     }
                                 }
                             }
@@ -205,7 +236,7 @@ private fun StreamRow(opt: MediaStreamOption, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x18FFFFFF))
+            .background(Color(0x1CFFFFFF))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

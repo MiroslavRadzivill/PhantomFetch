@@ -55,7 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -339,7 +339,7 @@ private fun MainScreen(
                     text = when {
                         !settings.interceptEnabled -> "Перехват выключен"
                         isPaused10m -> "Перехват на паузе"
-                        xposedStatus.downloadProviderInScope -> "DownloadProvider активен"
+                        xposedStatus.downloadProviderInScope -> "Перехват включён"
                         else -> "Режим ссылок и Поделиться"
                     },
                     color = FetchPalette.TextSecondary,
@@ -367,20 +367,6 @@ private fun MainScreen(
             GlassNavItem("История", Icons.Rounded.History, selectedTab == 1) { selectedTab = 1 }
             GlassNavItem("Настройки", Icons.Rounded.Settings, selectedTab == 2) { selectedTab = 2 }
             GlassNavItem("Статус", Icons.Rounded.Shield, selectedTab == 3) { selectedTab = 3 }
-        }
-
-        if (selectedTab == 0 && queue.isEmpty()) {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = FetchPalette.AccentCyan,
-                contentColor = Color(0xFF06131C),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 20.dp, bottom = 84.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Добавить ссылку")
-            }
         }
     }
 
@@ -436,7 +422,7 @@ private fun QueueTab(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 104.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 124.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -624,7 +610,7 @@ private fun HistoryTab(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 104.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 124.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (items.isEmpty()) {
@@ -681,7 +667,7 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
     val cfg by app.prefs.state.collectAsState()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 104.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 124.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -689,13 +675,20 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Перехват", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Перехватывать DownloadManager", color = FetchPalette.TextSecondary, fontSize = 13.sp)
+                        Text("Перехватывать загрузки", color = FetchPalette.TextSecondary, fontSize = 13.sp)
                         Switch(
                             checked = cfg.interceptEnabled,
                             onCheckedChange = { enabled ->
                                 app.prefs.update { it.copy(interceptEnabled = enabled) }
                                 FetchTileService.requestRefresh(app)
                             },
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Качать видео сразу (лучшее)", color = FetchPalette.TextSecondary, fontSize = 13.sp)
+                        Switch(
+                            checked = cfg.autoDownloadBest,
+                            onCheckedChange = { v -> app.prefs.update { it.copy(autoDownloadBest = v) } },
                         )
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -719,9 +712,13 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
             }
         }
         item {
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = FetchPalette.AccentCyan.copy(alpha = 0.24f),
+                selectedLabelColor = FetchPalette.AccentCyan,
+            )
             GlassCard(glassLevel = glassLevel, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Сеть", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("Сеть и потоки", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             NetworkPolicy.ANY to "Любая",
@@ -734,6 +731,7 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
                                     app.prefs.update { it.copy(networkPolicy = policy) }
                                     app.networkWatchdog.evaluateNow()
                                 },
+                                colors = chipColors,
                                 label = { Text(label) },
                             )
                         }
@@ -746,7 +744,7 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
                         valueRange = 1f..3f,
                         steps = 1,
                     )
-                    Text("Макс. потоков на файл (ramp-up с 4): ${cfg.maxThreadsPerFile}", color = FetchPalette.TextSecondary, fontSize = 13.sp)
+                    Text("Макс. потоков: ${cfg.maxThreadsPerFile}", color = FetchPalette.TextSecondary, fontSize = 13.sp)
                     Slider(
                         value = cfg.maxThreadsPerFile.toFloat(),
                         onValueChange = { v -> app.prefs.update { it.copy(maxThreadsPerFile = v.toInt()) } },
@@ -757,19 +755,24 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
             }
         }
         item {
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = FetchPalette.AccentCyan.copy(alpha = 0.24f),
+                selectedLabelColor = FetchPalette.AccentCyan,
+            )
             GlassCard(glassLevel = glassLevel, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Glass UI (Helio G99 / 120 Гц)", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
-                    Text("Blur только на статичных панелях, карточки в списке без per-item blur.", color = FetchPalette.TextSecondary, fontSize = 12.sp)
+                    Text("Оформление", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("Размытие панелей", color = FetchPalette.TextSecondary, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            GlassLevel.FULL to "Полный",
-                            GlassLevel.LIGHT to "Лёгкий",
+                            GlassLevel.FULL to "Полное",
+                            GlassLevel.LIGHT to "Лёгкое",
                             GlassLevel.OFF to "Выкл",
                         ).forEach { (lvl, label) ->
                             FilterChip(
                                 selected = cfg.glassLevel == lvl,
                                 onClick = { app.prefs.update { it.copy(glassLevel = lvl) } },
+                                colors = chipColors,
                                 label = { Text(label) },
                             )
                         }
@@ -791,7 +794,7 @@ private fun StatusTab(
     val scopeMsg = remember { mutableStateOf<String?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 104.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 124.dp, bottom = 104.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -800,9 +803,9 @@ private fun StatusTab(
                 ok = xposedStatus.connected,
                 title = "1. Модуль LSPosed",
                 subtitle = if (xposedStatus.connected) {
-                    "Подключён (${xposedStatus.frameworkName ?: "LSPosed"} API ${xposedStatus.apiVersion})"
+                    "Подключён"
                 } else {
-                    "Включи PhantomFetch в LSPosed Manager и перезапусти провайдер."
+                    "Включи PhantomFetch в LSPosed Manager."
                 },
                 actionLabel = "Проверить снова",
                 onAction = { app.xposed.refreshStatus() },
@@ -812,16 +815,16 @@ private fun StatusTab(
             StepCard(
                 glassLevel = glassLevel,
                 ok = xposedStatus.downloadProviderInScope,
-                title = "2. Scope: DownloadProvider",
+                title = "2. Системный перехват",
                 subtitle = if (xposedStatus.downloadProviderInScope) {
-                    "$DOWNLOAD_PROVIDER_PKG в Scope — ловит Grok, Claude, браузеры и 4PDA."
+                    "Активен — ловит загрузки из браузеров и приложений."
                 } else {
-                    "Отметь $DOWNLOAD_PROVIDER_PKG в Scope (другие приложения отмечать не нужно)."
+                    "Добавь $DOWNLOAD_PROVIDER_PKG в Scope (остальные не нужны)."
                 },
-                actionLabel = "Запросить Scope",
+                actionLabel = "Запросить доступ",
                 onAction = {
                     app.xposed.requestDownloadProviderScope { approved, msg ->
-                        scopeMsg.value = if (approved) "Scope одобрен" else (msg ?: "Отклонено")
+                        scopeMsg.value = if (approved) "Готово" else (msg ?: "Отклонено")
                     }
                 },
             )
@@ -833,8 +836,8 @@ private fun StatusTab(
             StepCard(
                 glassLevel = glassLevel,
                 ok = true,
-                title = "3. Выживание на HyperOS",
-                subtitle = "Отключи экономию батареи и разреши автозапуск, чтобы загрузка жила при закрытом приложении.",
+                title = "3. Работа в фоне",
+                subtitle = "Отключи экономию батареи и разреши автозапуск, чтобы загрузка не обрывалась при закрытии приложения.",
                 actionLabel = "Настройки батареи",
                 onAction = onOpenBatterySettings,
             )
@@ -844,7 +847,7 @@ private fun StatusTab(
                 onClick = { onOpenAppSettings(app.packageName) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Открыть карточку PhantomFetch в системе")
+                Text("Открыть настройки приложения")
             }
         }
     }

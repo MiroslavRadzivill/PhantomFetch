@@ -18,6 +18,7 @@ data class FetchSettings(
     val glassLevel: GlassLevel = GlassLevel.FULL,
     val minSizeBytes: Long = 128L * 1024L,
     val preferredQuality: String = "1080p",
+    val autoDownloadBest: Boolean = true,
     val extraBlacklist: Set<String> = emptySet(),
 ) {
     fun isInterceptPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -46,6 +47,7 @@ class FetchPrefs(context: Context) {
             .putString("glass_level", next.glassLevel.name)
             .putLong("min_size_bytes", next.minSizeBytes.coerceAtLeast(0L))
             .putString("preferred_quality", next.preferredQuality)
+            .putBoolean("auto_download_best", next.autoDownloadBest)
             .putStringSet("extra_blacklist", next.extraBlacklist)
             .apply()
         _state.value = next
@@ -87,6 +89,7 @@ class FetchPrefs(context: Context) {
         }.getOrDefault(GlassLevel.FULL),
         minSizeBytes = prefs.getLong("min_size_bytes", 128L * 1024L).coerceAtLeast(0L),
         preferredQuality = prefs.getString("preferred_quality", "1080p") ?: "1080p",
+        autoDownloadBest = prefs.getBoolean("auto_download_best", true),
         extraBlacklist = prefs.getStringSet("extra_blacklist", emptySet())?.toSet() ?: emptySet(),
     )
 }

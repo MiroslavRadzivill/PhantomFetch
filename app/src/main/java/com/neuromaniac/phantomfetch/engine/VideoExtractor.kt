@@ -31,10 +31,14 @@ data class ExtractedMedia(
 object VideoExtractor {
 
     private const val MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 16; 24117RN76O) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
     private val TIKTOK_REHYDRATION = Regex(
         """<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>""",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+    private val TIKTOK_SIGI = Regex(
+        """<script[^>]*id="SIGI_STATE"[^>]*>(.*?)</script>""",
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
     private val X_STATUS_ID = Regex("""(?:twitter\.com|x\.com)/[^/]+/status/(\d+)""")
@@ -65,22 +69,26 @@ object VideoExtractor {
     }
 
     private fun extractTikTok(url: String, client: OkHttpClient): ExtractedMedia? {
+        val browserClient = client.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", MOBILE_UA)
-            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Sec-Fetch-User", "?1")
+            .header("Upgrade-Insecure-Requests", "1")
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return browserClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val cookies = resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(';') }
             val html = resp.body?.string().orEmpty()
-            val jsonText = TIKTOK_REHYDRATION.find(html)?.groupValues?.getOrNull(1) ?: return null
-            val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-            val itemStruct = root.optJSONObject("__DEFAULT_SCOPE__")
-                ?.optJSONObject("webapp.video-detail")
-                ?.optJSONObject("itemInfo")
-                ?.optJSONObject("itemStruct")
-                ?: return null
+            val itemStruct = parseTikTokRehydration(html) ?: parseTikTokSigi(html) ?: return null
 
             val title = itemStruct.optString("desc").ifBlank { "tiktok_${itemStruct.optString("id")}" }
             val headers = buildMap {
@@ -115,7 +123,7 @@ object VideoExtractor {
                 if (streams.isEmpty() && fallbackPlay.startsWith("http")) {
                     streams.add(
                         MediaStreamOption(
-                            label = "Original (no watermark)",
+                            label = "Лучшее качество",
                             url = fallbackPlay,
                             mimeType = "video/mp4",
                             headers = headers,
@@ -153,6 +161,23 @@ object VideoExtractor {
             if (streams.isEmpty() && imageUrls.isEmpty()) return null
             ExtractedMedia(platform = "TikTok", title = title, streams = streams, slideshowImageUrls = imageUrls)
         }
+    }
+
+    private fun parseTikTokRehydration(html: String): JSONObject? {
+        val jsonText = TIKTOK_REHYDRATION.find(html)?.groupValues?.getOrNull(1) ?: return null
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        return root.optJSONObject("__DEFAULT_SCOPE__")
+            ?.optJSONObject("webapp.video-detail")
+            ?.optJSONObject("itemInfo")
+            ?.optJSONObject("itemStruct")
+    }
+
+    private fun parseTikTokSigi(html: String): JSONObject? {
+        val jsonText = TIKTOK_SIGI.find(html)?.groupValues?.getOrNull(1) ?: return null
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        val itemModule = root.optJSONObject("ItemModule") ?: return null
+        val firstKey = itemModule.keys().takeIf { it.hasNext() }?.next() ?: return null
+        return itemModule.optJSONObject(firstKey)
     }
 
     private fun extractX(url: String, client: OkHttpClient): ExtractedMedia? {
