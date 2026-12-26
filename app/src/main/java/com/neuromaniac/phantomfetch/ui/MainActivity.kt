@@ -550,7 +550,7 @@ private fun QueueCard(
                         maxLines = if (expandError) 10 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (expandError && task.status == DownloadStatus.FAILED) {
+                    if (task.status == DownloadStatus.FAILED) {
                         Spacer(Modifier.height(4.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

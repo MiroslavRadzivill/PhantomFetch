@@ -10,9 +10,9 @@ import android.os.Bundle
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
-import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.reflect.Field
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -32,20 +32,22 @@ private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.
  */
 object ClipboardServiceHook {
 
+    private val installed = AtomicBoolean(false)
     private val asyncPool = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pf-clip-dispatch").apply { isDaemon = true }
     }
     private val lastUrl = AtomicReference<String?>(null)
     private val lastAtMs = AtomicLong(0L)
 
-    fun install(module: XposedModule, param: PackageReadyParam) {
+    fun install(module: XposedModule, classLoader: ClassLoader) {
+        if (!installed.compareAndSet(false, true)) return
         val candidateClasses = listOf(
             "com.android.server.clipboard.ClipboardService\$ClipboardImpl",
             "com.android.server.clipboard.ClipboardService",
         )
         var hookedCount = 0
         for (clsName in candidateClasses) {
-            val cls = runCatching { param.classLoader.loadClass(clsName) }.getOrNull() ?: continue
+            val cls = runCatching { classLoader.loadClass(clsName) }.getOrNull() ?: continue
             val methods = cls.declaredMethods.filter { m ->
                 m.name == "setPrimaryClip" &&
                     m.parameterTypes.isNotEmpty() &&
@@ -59,9 +61,9 @@ object ClipboardServiceHook {
                         .intercept { chain ->
                             val result = chain.proceed()
                             try {
-                                onPrimaryClipSet(chain)
-                            } catch (_: Throwable) {
-                                // Never affect system_server clipboard operation.
+                                onPrimaryClipSet(module, chain)
+                            } catch (t: Throwable) {
+                                module.log(Log.WARN, TAG, "onPrimaryClipSet error: ${t.message}")
                             }
                             result
                         }
@@ -71,10 +73,13 @@ object ClipboardServiceHook {
                 }
             }
         }
+        if (hookedCount == 0) {
+            installed.set(false)
+        }
         module.log(Log.INFO, TAG, "Installed ClipboardService hooks: count=$hookedCount")
     }
 
-    private fun onPrimaryClipSet(chain: XposedInterface.Chain) {
+    private fun onPrimaryClipSet(module: XposedModule, chain: XposedInterface.Chain) {
         val clip = chain.getArg(0) as? ClipData ?: return
         if (clip.itemCount <= 0) return
 
@@ -92,7 +97,11 @@ object ClipboardServiceHook {
         lastUrl.set(url)
         lastAtMs.set(now)
 
-        val ctx = findServiceContext(chain.thisObject) ?: return
+        val ctx = findServiceContext(chain.thisObject) ?: getSystemContext()
+        if (ctx == null) {
+            module.log(Log.WARN, TAG, "ClipboardService context not found")
+            return
+        }
         asyncPool.execute {
             val token = Binder.clearCallingIdentity()
             try {
@@ -100,14 +109,21 @@ object ClipboardServiceHook {
                     putString("url", url)
                     putString("source_pkg", callingPkg)
                 }
-                ctx.contentResolver.call(BRIDGE_URI, "clipboard_prompt", null, payload)
-            } catch (_: Throwable) {
-                // Fail silently if PhantomFetch is stopped/uninstalled.
+                val res = ctx.contentResolver.call(BRIDGE_URI, "clipboard_prompt", null, payload)
+                module.log(Log.INFO, TAG, "clipboard_prompt sent: shown=${res?.getBoolean("shown")}")
+            } catch (t: Throwable) {
+                module.log(Log.WARN, TAG, "clipboard_prompt IPC failed: ${t.message}")
             } finally {
                 Binder.restoreCallingIdentity(token)
             }
         }
     }
+
+    private fun getSystemContext(): Context? = runCatching {
+        val atCls = Class.forName("android.app.ActivityThread")
+        val current = atCls.getDeclaredMethod("currentActivityThread").invoke(null) ?: return null
+        atCls.getDeclaredMethod("getSystemContext").invoke(current) as? Context
+    }.getOrNull()
 
     private fun findServiceContext(target: Any?): Context? {
         if (target == null) return null

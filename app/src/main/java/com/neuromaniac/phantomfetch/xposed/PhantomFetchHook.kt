@@ -11,6 +11,7 @@ import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -56,9 +57,14 @@ class PhantomFetchHook : XposedModule() {
         log(Log.INFO, TAG, "Loaded in ${param.processName} (api=$apiVersion)")
     }
 
+    override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        log(Log.INFO, TAG, "onSystemServerStarting (api=$apiVersion)")
+        ClipboardServiceHook.install(this, param.classLoader)
+    }
+
     override fun onPackageReady(param: PackageReadyParam) {
         if (param.packageName == "android") {
-            ClipboardServiceHook.install(this, param)
+            ClipboardServiceHook.install(this, param.classLoader)
             return
         }
         if (param.packageName != TARGET_PKG) return
