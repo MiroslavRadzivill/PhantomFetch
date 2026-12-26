@@ -41,6 +41,7 @@ import com.neuromaniac.phantomfetch.engine.ExtractedMedia
 import com.neuromaniac.phantomfetch.engine.HlsDownloader
 import com.neuromaniac.phantomfetch.engine.MediaStreamOption
 import com.neuromaniac.phantomfetch.engine.VideoExtractor
+import com.neuromaniac.phantomfetch.engine.YtDlpEngine
 import com.neuromaniac.phantomfetch.service.DownloadService
 import com.neuromaniac.phantomfetch.service.FetchBridgeProvider
 import com.neuromaniac.phantomfetch.ui.theme.FetchPalette
