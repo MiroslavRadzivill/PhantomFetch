@@ -371,6 +371,23 @@ class DownloadService : Service() {
         notifManager.createNotificationChannel(done)
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15/16 enforces a 6h/24h quota for FOREGROUND_SERVICE_TYPE_DATA_SYNC.
+        // Pause active tasks safely so Room chunk offsets survive, then exit cleanly.
+        val ids = activeJobs.keys.toList()
+        ids.forEach { id ->
+            cancelFlags[id]?.set(true)
+            activeJobs[id]?.cancel()
+        }
+        scope.launch {
+            ids.forEach { id ->
+                runCatching { app.db.downloadDao().updateStatus(id, DownloadStatus.WAITING_NETWORK) }
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()

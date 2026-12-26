@@ -248,7 +248,15 @@ class AdaptiveDownloader(
             reporterJob.cancel()
         }
 
-        failureRef.get()?.let { throw it }
+        failureRef.get()?.let { err ->
+            if (err is RangeIgnoredException) {
+                chunkDao.deleteForTask(task.id)
+                partFile.delete()
+                downloadSingle(effectiveTask.copy(acceptRanges = false), probe.copy(acceptRanges = false), headers, partFile, cancelled, onProgress)
+                return@withContext partFile
+            }
+            throw err
+        }
         if (cancelled.get() || !currentCoroutineContext().isActive) {
             throw CancellationException("Cancelled")
         }
@@ -297,7 +305,8 @@ class AdaptiveDownloader(
             if (r.code == 401 || r.code == 403 || r.code == 410) {
                 throw LinkExpiredException(r.code, "Ссылка устарела (HTTP ${r.code})")
             }
-            if (!r.isSuccessful && r.code != 206) {
+            if (r.code == 200) throw RangeIgnoredException()
+            if (r.code != 206) {
                 throw IOException("HTTP ${r.code}")
             }
             val body = r.body ?: throw IOException("Пустой ответ")
@@ -494,4 +503,5 @@ class AdaptiveDownloader(
         )
 
     private class RateLimitException(val code: Int) : IOException("Rate limited: HTTP $code")
+    private class RangeIgnoredException : IOException("Server ignored Range header and returned HTTP 200")
 }

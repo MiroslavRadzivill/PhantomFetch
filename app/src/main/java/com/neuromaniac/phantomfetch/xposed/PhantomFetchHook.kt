@@ -158,6 +158,11 @@ class PhantomFetchHook : XposedModule() {
                 put("is_visible_in_downloads_ui", 0)
                 put("title", displayTitle)
                 put("_display_name", displayTitle)
+                values.getAsString("notificationpackage")?.let { put("notificationpackage", it) }
+                values.getAsString("notificationclass")?.let { put("notificationclass", it) }
+                values.getAsString("notificationextras")?.let { put("notificationextras", it) }
+                values.getAsString("description")?.let { put("description", it) }
+                values.getAsInteger("is_public_api")?.let { put("is_public_api", it) }
                 if (!intercept.mimeType.isNullOrBlank()) {
                     put("mimetype", intercept.mimeType)
                 }
