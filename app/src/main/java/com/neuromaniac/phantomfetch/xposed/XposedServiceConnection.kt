@@ -9,10 +9,12 @@ import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "PhantomFetchXposed"
 const val DOWNLOAD_PROVIDER_PKG = "com.android.providers.downloads"
+const val SYSTEM_SERVER_PKG = "android"
 
 data class XposedStatus(
     val connected: Boolean = false,
     val downloadProviderInScope: Boolean = false,
+    val clipboardInScope: Boolean = false,
     val frameworkName: String? = null,
     val apiVersion: Int = 0,
 )
@@ -55,29 +57,38 @@ class XposedServiceConnection {
         _status.value = XposedStatus(
             connected = true,
             downloadProviderInScope = DOWNLOAD_PROVIDER_PKG in scope,
+            clipboardInScope = SYSTEM_SERVER_PKG in scope,
             frameworkName = runCatching { current.frameworkName }.getOrNull(),
             apiVersion = runCatching { current.apiVersion }.getOrDefault(0),
         )
     }
 
     fun requestDownloadProviderScope(onResult: (approved: Boolean, message: String?) -> Unit) {
+        requestScopePkg(DOWNLOAD_PROVIDER_PKG, onResult)
+    }
+
+    fun requestClipboardScope(onResult: (approved: Boolean, message: String?) -> Unit) {
+        requestScopePkg(SYSTEM_SERVER_PKG, onResult)
+    }
+
+    private fun requestScopePkg(pkg: String, onResult: (approved: Boolean, message: String?) -> Unit) {
         val current = service
         if (current == null) {
             onResult(false, "LSPosed не подключён")
             return
         }
-        val already = runCatching { current.scope }.getOrDefault(emptyList()).contains(DOWNLOAD_PROVIDER_PKG)
+        val already = runCatching { current.scope }.getOrDefault(emptyList()).contains(pkg)
         if (already) {
             refreshStatus()
             onResult(true, null)
             return
         }
         current.requestScope(
-            listOf(DOWNLOAD_PROVIDER_PKG),
+            listOf(pkg),
             object : XposedService.OnScopeEventListener {
                 override fun onScopeRequestApproved(approved: List<String>) {
                     refreshStatus()
-                    onResult(DOWNLOAD_PROVIDER_PKG in approved, null)
+                    onResult(pkg in approved, null)
                 }
 
                 override fun onScopeRequestFailed(message: String) {

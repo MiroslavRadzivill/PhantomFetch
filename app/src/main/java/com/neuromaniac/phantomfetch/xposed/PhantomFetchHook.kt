@@ -57,6 +57,10 @@ class PhantomFetchHook : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (param.packageName == "android") {
+            ClipboardServiceHook.install(this, param)
+            return
+        }
         if (param.packageName != TARGET_PKG) return
         runCatching {
             val providerCls = param.classLoader.loadClass(PROVIDER_CLASS)

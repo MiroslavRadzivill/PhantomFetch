@@ -134,8 +134,81 @@ class DownloadService : Service() {
                 FetchTileService.requestRefresh(this)
                 stopForegroundIfIdle()
             }
+            ACTION_DISMISS_PROMPT -> {
+                val nId = intent?.getIntExtra(EXTRA_NOTIF_ID, -1) ?: -1
+                if (nId != -1) notifManager.cancel(nId)
+                stopForegroundIfIdle()
+            }
+            ACTION_PROMPT_DOWNLOAD -> {
+                val nId = intent?.getIntExtra(EXTRA_NOTIF_ID, -1) ?: -1
+                if (nId != -1) notifManager.cancel(nId)
+                val promptUrl = intent?.getStringExtra(EXTRA_URL)
+                if (!promptUrl.isNullOrBlank()) {
+                    startForegroundCompat("Подготовка загрузки...")
+                    scope.launch { enqueueFromPrompt(promptUrl) }
+                } else {
+                    stopForegroundIfIdle()
+                }
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private suspend fun enqueueFromPrompt(url: String) {
+        try {
+            var streamUrl = url
+            var title: String? = null
+            var mime: String? = null
+            var headersJson = "{}"
+            var isHls = HlsDownloader.isHlsUrl(url)
+
+            if (VideoExtractor.isSupportedUrl(url)) {
+                val extracted = runCatching { VideoExtractor.extract(url, httpClient) }.getOrNull()
+                val best = extracted?.streams?.firstOrNull { !it.isAudioOnly } ?: extracted?.streams?.firstOrNull()
+                if (extracted != null && best != null) {
+                    streamUrl = best.url
+                    title = extracted.title
+                    mime = best.mimeType
+                    headersJson = org.json.JSONObject(best.headers).toString()
+                    isHls = best.isHls
+                } else {
+                    val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
+                        .setSmallIcon(android.R.drawable.stat_notify_error)
+                        .setContentTitle("Не удалось достать видео")
+                        .setContentText("Нужен yt-dlp модуль или куки")
+                        .setAutoCancel(true)
+                        .build()
+                    notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
+                    return
+                }
+            }
+
+            val canonical = FetchBridgeProvider.canonicalizeUrl(streamUrl)
+            if (app.db.downloadDao().findActiveByCanonicalUrl(canonical) == null) {
+                val fileName = FilenameSanitizer.sanitize(title, streamUrl, mime)
+                val subDir = FetchBridgeProvider.classifySubDir(fileName, mime)
+                val id = java.util.UUID.randomUUID().toString()
+                val stagingDir = File(getExternalFilesDir("staging"), id).apply { mkdirs() }
+                app.db.downloadDao().upsert(
+                    DownloadTaskEntity(
+                        id = id,
+                        url = streamUrl,
+                        originalUrl = url,
+                        canonicalUrl = canonical,
+                        fileName = fileName,
+                        mimeType = mime,
+                        subDir = subDir,
+                        partPath = File(stagingDir, "$fileName.part").absolutePath,
+                        headersJson = headersJson,
+                        isHls = isHls,
+                        status = DownloadStatus.QUEUED,
+                    ),
+                )
+            }
+            scheduleQueue()
+        } finally {
+            stopForegroundIfIdle()
+        }
     }
 
     private fun scheduleQueue() {
@@ -402,7 +475,11 @@ class DownloadService : Service() {
         const val ACTION_FORCE_START = "com.neuromaniac.phantomfetch.FORCE_START"
         const val ACTION_CANCEL_TASK = "com.neuromaniac.phantomfetch.CANCEL_TASK"
         const val ACTION_PAUSE_INTERCEPT_10M = "com.neuromaniac.phantomfetch.PAUSE_INTERCEPT_10M"
+        const val ACTION_PROMPT_DOWNLOAD = "com.neuromaniac.phantomfetch.PROMPT_DOWNLOAD"
+        const val ACTION_DISMISS_PROMPT = "com.neuromaniac.phantomfetch.DISMISS_PROMPT"
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_URL = "url"
+        const val EXTRA_NOTIF_ID = "notif_id"
 
         private const val CHANNEL_PROGRESS = "pf_progress"
         private const val CHANNEL_DONE = "pf_done"

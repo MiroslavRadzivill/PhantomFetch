@@ -1,26 +1,39 @@
 package com.neuromaniac.phantomfetch.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import androidx.core.app.NotificationCompat
 import com.neuromaniac.phantomfetch.PhantomFetchApp
 import com.neuromaniac.phantomfetch.data.DownloadStatus
 import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
 import com.neuromaniac.phantomfetch.data.FilenameSanitizer
+import com.neuromaniac.phantomfetch.xposed.ClipboardPromptPolicy
 import com.neuromaniac.phantomfetch.xposed.DOWNLOAD_PROVIDER_PKG
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * ContentProvider bridge called by the DownloadProvider LSPosed hook.
- * Implements two-phase handoff (`prepare` -> sentinel insert -> `confirm` / `abort`)
- * so a failed sentinel row can NEVER cause a duplicate download.
+ * ContentProvider bridge called by the DownloadProvider and ClipboardService LSPosed hooks.
+ * - Two-phase handoff (`prepare` -> sentinel -> `confirm` / `abort`) prevents double downloads.
+ * - `clipboard_prompt` shows a quiet 10-second "[Download] / [Dismiss]" notification without
+ *   interfering with normal copy-and-paste.
  */
 class FetchBridgeProvider : ContentProvider() {
+
+    private val lastPromptUrl = AtomicReference<String?>(null)
+    private val lastPromptAtMs = AtomicLong(0L)
 
     override fun onCreate(): Boolean = true
 
@@ -49,8 +62,73 @@ class FetchBridgeProvider : ContentProvider() {
             "confirm" -> handleConfirm(app, extras)
             "abort" -> handleAbort(app, extras)
             "enqueue" -> handleDirectEnqueue(app, extras)
+            "clipboard_prompt" -> handleClipboardPrompt(app, extras)
             else -> Bundle()
         }
+    }
+
+    private fun handleClipboardPrompt(app: PhantomFetchApp, extras: Bundle?): Bundle {
+        val cfg = app.prefs.current()
+        if (!cfg.clipboardPromptEnabled || cfg.isInterceptPaused()) {
+            return Bundle().apply { putBoolean("shown", false) }
+        }
+        val url = extras?.getString("url")?.takeIf { it.isNotBlank() }
+            ?: return Bundle().apply { putBoolean("shown", false) }
+        if (!ClipboardPromptPolicy.isPromptableUrl(url)) {
+            return Bundle().apply { putBoolean("shown", false) }
+        }
+        val now = System.currentTimeMillis()
+        if (ClipboardPromptPolicy.shouldSkipDuplicate(url, lastPromptUrl.get(), lastPromptAtMs.get(), now)) {
+            return Bundle().apply { putBoolean("shown", false) }
+        }
+        lastPromptUrl.set(url)
+        lastPromptAtMs.set(now)
+
+        postClipboardPromptNotification(app, url)
+        return Bundle().apply { putBoolean("shown", true) }
+    }
+
+    private fun postClipboardPromptNotification(ctx: Context, url: String) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_CLIP_PROMPT, "Подсказка из буфера", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Одноразовое предложение скачать скопированную ссылку (10 сек)"
+            },
+        )
+        val notifId = PROMPT_NOTIF_ID
+        val downloadIntent = Intent(ctx, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_PROMPT_DOWNLOAD
+            putExtra(DownloadService.EXTRA_URL, url)
+            putExtra(DownloadService.EXTRA_NOTIF_ID, notifId)
+        }
+        val downloadPi = PendingIntent.getService(
+            ctx,
+            url.hashCode() and 0x7FFF,
+            downloadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val dismissIntent = Intent(ctx, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_DISMISS_PROMPT
+            putExtra(DownloadService.EXTRA_NOTIF_ID, notifId)
+        }
+        val dismissPi = PendingIntent.getService(
+            ctx,
+            (url.hashCode() + 7) and 0x7FFF,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val label = ClipboardPromptPolicy.friendlyLabel(url)
+        val notif = NotificationCompat.Builder(ctx, CHANNEL_CLIP_PROMPT)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Скачать из $label?")
+            .setContentText("Ссылка остаётся в буфере")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(10_000L)
+            .addAction(0, "Скачать", downloadPi)
+            .addAction(0, "Скрыть", dismissPi)
+            .build()
+        nm.notify(notifId, notif)
     }
 
     private fun handlePrepare(app: PhantomFetchApp, extras: Bundle?): Bundle {
@@ -86,7 +164,7 @@ class FetchBridgeProvider : ContentProvider() {
                 subDir = subDir,
                 partPath = File(stagingDir, "$fileName.part").absolutePath,
                 headersJson = headersJson,
-                status = DownloadStatus.PAUSED, // Do NOT start until sentinel row succeeds.
+                status = DownloadStatus.PAUSED,
                 isFromIntercept = true,
             )
             runBlocking { app.db.downloadDao().upsert(task) }
@@ -137,6 +215,9 @@ class FetchBridgeProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
     companion object {
+        private const val CHANNEL_CLIP_PROMPT = "pf_clip_prompt"
+        private const val PROMPT_NOTIF_ID = 4209
+
         fun canonicalizeUrl(url: String): String = url.trim().substringBefore('#')
 
         fun classifySubDir(fileName: String, mime: String?): String {

@@ -19,6 +19,7 @@ data class FetchSettings(
     val minSizeBytes: Long = 128L * 1024L,
     val preferredQuality: String = "1080p",
     val autoDownloadBest: Boolean = true,
+    val clipboardPromptEnabled: Boolean = true,
     val extraBlacklist: Set<String> = emptySet(),
 ) {
     fun isInterceptPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -48,6 +49,7 @@ class FetchPrefs(context: Context) {
             .putLong("min_size_bytes", next.minSizeBytes.coerceAtLeast(0L))
             .putString("preferred_quality", next.preferredQuality)
             .putBoolean("auto_download_best", next.autoDownloadBest)
+            .putBoolean("clipboard_prompt_enabled", next.clipboardPromptEnabled)
             .putStringSet("extra_blacklist", next.extraBlacklist)
             .apply()
         _state.value = next
@@ -90,6 +92,7 @@ class FetchPrefs(context: Context) {
         minSizeBytes = prefs.getLong("min_size_bytes", 128L * 1024L).coerceAtLeast(0L),
         preferredQuality = prefs.getString("preferred_quality", "1080p") ?: "1080p",
         autoDownloadBest = prefs.getBoolean("auto_download_best", true),
+        clipboardPromptEnabled = prefs.getBoolean("clipboard_prompt_enabled", true),
         extraBlacklist = prefs.getStringSet("extra_blacklist", emptySet())?.toSet() ?: emptySet(),
     )
 }

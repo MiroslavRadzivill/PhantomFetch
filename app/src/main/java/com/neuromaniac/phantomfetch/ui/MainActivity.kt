@@ -692,6 +692,13 @@ private fun SettingsTab(app: PhantomFetchApp, glassLevel: GlassLevel) {
                         )
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Предлагать скачать при копировании", color = FetchPalette.TextSecondary, fontSize = 13.sp)
+                        Switch(
+                            checked = cfg.clipboardPromptEnabled,
+                            onCheckedChange = { v -> app.prefs.update { it.copy(clipboardPromptEnabled = v) } },
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Автодокачка при появлении сети", color = FetchPalette.TextSecondary, fontSize = 13.sp)
                         Switch(
                             checked = cfg.autoResumeOnNetwork,
@@ -835,8 +842,26 @@ private fun StatusTab(
         item {
             StepCard(
                 glassLevel = glassLevel,
+                ok = xposedStatus.clipboardInScope,
+                title = "3. Подсказка при копировании",
+                subtitle = if (xposedStatus.clipboardInScope) {
+                    "Активна — при копировании ссылки появится тихое уведомление на 10 сек."
+                } else {
+                    "Необязательно: разреши системный доступ для уведомления «Скачать?» из любого приложения."
+                },
+                actionLabel = "Включить подсказку",
+                onAction = {
+                    app.xposed.requestClipboardScope { approved, msg ->
+                        scopeMsg.value = if (approved) "Готово (нужна перезагрузка)" else (msg ?: "Отклонено")
+                    }
+                },
+            )
+        }
+        item {
+            StepCard(
+                glassLevel = glassLevel,
                 ok = true,
-                title = "3. Работа в фоне",
+                title = "4. Работа в фоне",
                 subtitle = "Отключи экономию батареи и разреши автозапуск, чтобы загрузка не обрывалась при закрытии приложения.",
                 actionLabel = "Настройки батареи",
                 onAction = onOpenBatterySettings,
