@@ -17,7 +17,7 @@ ksp {
 
 android {
     namespace = "com.neuromaniac.phantomfetch"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.neuromaniac.phantomfetch"
