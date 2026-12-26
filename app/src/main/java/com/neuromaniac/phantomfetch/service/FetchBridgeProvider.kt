@@ -17,8 +17,8 @@ import java.util.UUID
 
 /**
  * ContentProvider bridge called by the DownloadProvider LSPosed hook.
- * Avoids HyperOS BAL blocks on startActivity() from foreign processes and exposes
- * live intercept configuration without world-readable SharedPreferences.
+ * Implements two-phase handoff (`prepare` -> sentinel insert -> `confirm` / `abort`)
+ * so a failed sentinel row can NEVER cause a duplicate download.
  */
 class FetchBridgeProvider : ContentProvider() {
 
@@ -28,7 +28,6 @@ class FetchBridgeProvider : ContentProvider() {
         val ctx = context ?: return Bundle()
         val app = ctx.applicationContext as? PhantomFetchApp ?: return Bundle()
 
-        // Allow only the host app or com.android.providers.downloads (or system UID 1000).
         val callerUid = Binder.getCallingUid()
         val allowed = callerUid == android.os.Process.myUid() ||
             callerUid == android.os.Process.SYSTEM_UID ||
@@ -46,12 +45,15 @@ class FetchBridgeProvider : ContentProvider() {
                     putStringArrayList("extra_blacklist", ArrayList(cfg.extraBlacklist))
                 }
             }
-            "enqueue" -> handleEnqueue(app, extras)
+            "prepare" -> handlePrepare(app, extras)
+            "confirm" -> handleConfirm(app, extras)
+            "abort" -> handleAbort(app, extras)
+            "enqueue" -> handleDirectEnqueue(app, extras)
             else -> Bundle()
         }
     }
 
-    private fun handleEnqueue(app: PhantomFetchApp, extras: Bundle?): Bundle {
+    private fun handlePrepare(app: PhantomFetchApp, extras: Bundle?): Bundle {
         val uri = extras?.getString("uri")?.takeIf { it.isNotBlank() }
             ?: return Bundle().apply { putBoolean("accepted", false) }
         val title = extras.getString("title")
@@ -60,18 +62,19 @@ class FetchBridgeProvider : ContentProvider() {
         val headersJson = extras.getString("headers_json") ?: "{}"
         val canonical = canonicalizeUrl(uri)
 
-        val accepted = runCatching {
-            val db = app.db
-            val existing = runBlocking { db.downloadDao().findActiveByCanonicalUrl(canonical) }
+        return runCatching {
+            val existing = runBlocking { app.db.downloadDao().findActiveByCanonicalUrl(canonical) }
             if (existing != null) {
-                return@runCatching true // Deduplicate silently: already queued/running.
+                return Bundle().apply {
+                    putBoolean("accepted", true)
+                    putBoolean("deduplicated", true)
+                    putString("task_id", existing.id)
+                }
             }
             val fileName = FilenameSanitizer.sanitize(title, uri, mime)
             val subDir = classifySubDir(fileName, mime)
             val id = UUID.randomUUID().toString()
             val stagingDir = File(app.getExternalFilesDir("staging"), id).apply { mkdirs() }
-            val partFile = File(stagingDir, "$fileName.part")
-
             val task = DownloadTaskEntity(
                 id = id,
                 url = uri,
@@ -81,17 +84,50 @@ class FetchBridgeProvider : ContentProvider() {
                 mimeType = mime,
                 sourcePackage = sourcePkg,
                 subDir = subDir,
-                partPath = partFile.absolutePath,
+                partPath = File(stagingDir, "$fileName.part").absolutePath,
                 headersJson = headersJson,
-                status = DownloadStatus.QUEUED,
+                status = DownloadStatus.PAUSED, // Do NOT start until sentinel row succeeds.
                 isFromIntercept = true,
             )
-            runBlocking { db.downloadDao().upsert(task) }
-            DownloadService.start(app, DownloadService.ACTION_PROCESS_QUEUE)
-            true
-        }.getOrDefault(false)
+            runBlocking { app.db.downloadDao().upsert(task) }
+            Bundle().apply {
+                putBoolean("accepted", true)
+                putBoolean("deduplicated", false)
+                putString("task_id", id)
+            }
+        }.getOrElse {
+            Bundle().apply { putBoolean("accepted", false) }
+        }
+    }
 
-        return Bundle().apply { putBoolean("accepted", accepted) }
+    private fun handleConfirm(app: PhantomFetchApp, extras: Bundle?): Bundle {
+        val taskId = extras?.getString("task_id") ?: return Bundle()
+        val dedup = extras.getBoolean("deduplicated", false)
+        if (!dedup) {
+            runBlocking { app.db.downloadDao().updateStatus(taskId, DownloadStatus.QUEUED) }
+            DownloadService.start(app, DownloadService.ACTION_PROCESS_QUEUE)
+        }
+        return Bundle().apply { putBoolean("confirmed", true) }
+    }
+
+    private fun handleAbort(app: PhantomFetchApp, extras: Bundle?): Bundle {
+        val taskId = extras?.getString("task_id") ?: return Bundle()
+        val dedup = extras.getBoolean("deduplicated", false)
+        if (!dedup) {
+            runBlocking {
+                app.db.downloadDao().getById(taskId)?.let { File(it.partPath).parentFile?.deleteRecursively() }
+                app.db.downloadDao().deleteById(taskId)
+            }
+        }
+        return Bundle().apply { putBoolean("aborted", true) }
+    }
+
+    private fun handleDirectEnqueue(app: PhantomFetchApp, extras: Bundle?): Bundle {
+        val prepared = handlePrepare(app, extras)
+        if (prepared.getBoolean("accepted", false)) {
+            handleConfirm(app, prepared)
+        }
+        return prepared
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null

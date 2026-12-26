@@ -1,12 +1,12 @@
 package com.neuromaniac.phantomfetch.engine
 
+import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
 import java.io.File
 import java.io.FileOutputStream
@@ -41,11 +41,9 @@ object MediaMuxerHelper {
                             buffer.clear()
                             val sampleSize = extractor.readSampleData(buffer, 0)
                             if (sampleSize < 0) break
-                            val info = BufferInfo(
-                                extractor.sampleTime,
-                                sampleSize,
-                                extractor.sampleFlags,
-                            )
+                            val info = MediaCodec.BufferInfo().apply {
+                                set(0, sampleSize, extractor.sampleTime, extractor.sampleFlags)
+                            }
                             buffer.position(0)
                             buffer.limit(sampleSize)
                             muxer.writeSampleData(trackToken, buffer, info)

@@ -116,4 +116,22 @@ class DownloadInterceptPolicyTest {
         assertEquals("LegacyUA/1.0", headers["User-Agent"])
         assertEquals("https://4pda.to/", headers["Referer"])
     }
+
+    @Test
+    fun blocksSpoofedNotificationPackageFromBlacklistedCaller() {
+        val req = RawInsertRequest(
+            uri = "https://example.com/ota.apk",
+            notificationPackage = "com.android.chrome", // spoofed harmless name
+            callingPackage = "com.google.android.gms", // actual caller
+            destination = DownloadInterceptPolicy.DESTINATION_FILE_URI,
+            hint = "file:///storage/emulated/0/Download/ota.apk",
+            mimeType = "application/vnd.android.package-archive",
+            title = "ota.apk",
+            description = null,
+            callingPackages = setOf("com.google.android.gms"),
+        )
+        val decision = DownloadInterceptPolicy.evaluate(req, enabled = true, pauseUntilMs = 0L, nowMs = 1000L)
+        assertTrue(decision is Decision.PassThrough)
+        assertEquals("blacklisted_pkg:com.google.android.gms", (decision as Decision.PassThrough).reason)
+    }
 }

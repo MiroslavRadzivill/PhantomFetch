@@ -157,7 +157,8 @@ object VideoExtractor {
 
     private fun extractX(url: String, client: OkHttpClient): ExtractedMedia? {
         val statusId = X_STATUS_ID.find(url)?.groupValues?.getOrNull(1) ?: return null
-        val apiUrl = "https://cdn.syndication.twimg.com/tweet-result?id=$statusId&token=0"
+        val token = computeSyndicationToken(statusId)
+        val apiUrl = "https://cdn.syndication.twimg.com/tweet-result?id=$statusId&token=$token"
         val req = Request.Builder().url(apiUrl).header("User-Agent", MOBILE_UA).build()
         return client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
@@ -236,5 +237,27 @@ object VideoExtractor {
             val mp4 = LIKEE_MP4.find(html)?.value ?: return null
             ExtractedMedia("Likee", "likee_video", listOf(MediaStreamOption("Исходный MP4", mp4, "video/mp4")))
         }
+    }
+
+    /**
+     * Computes X/Twitter syndication token matching:
+     * `((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '')`
+     */
+    internal fun computeSyndicationToken(statusId: String): String {
+        val idDouble = statusId.toDoubleOrNull() ?: return "0"
+        val value = (idDouble / 1e15) * Math.PI
+        if (!value.isFinite() || value <= 0.0) return "0"
+        val intPart = value.toLong()
+        var frac = value - intPart
+        val digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        val sb = StringBuilder()
+        sb.append(intPart.toString(36))
+        repeat(10) {
+            frac *= 36.0
+            val d = frac.toInt().coerceIn(0, 35)
+            sb.append(digits[d])
+            frac -= d
+        }
+        return sb.toString().replace(Regex("0+"), "").ifBlank { "0" }
     }
 }

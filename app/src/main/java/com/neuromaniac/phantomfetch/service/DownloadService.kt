@@ -185,7 +185,7 @@ class DownloadService : Service() {
                     cancelled = cancelled,
                     onProgress = { bytes, done, total ->
                         val syntheticTotal = if (done > 0) (bytes * total) / done else -1L
-                        app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, 0L)
+                        scope.launch { app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, 0L) }
                         notifyProgress(task.id, task.fileName, bytes, syntheticTotal, 0L)
                     },
                 )
@@ -230,6 +230,7 @@ class DownloadService : Service() {
                 current.copy(
                     fileName = sanitizedName,
                     publishedUri = publishedUri.toString(),
+                    headersJson = "{}",
                     status = DownloadStatus.COMPLETED,
                     speedBps = 0L,
                     errorMessage = null,

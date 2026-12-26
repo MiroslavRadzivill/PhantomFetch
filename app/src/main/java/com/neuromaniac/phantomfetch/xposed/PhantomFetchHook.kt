@@ -1,6 +1,7 @@
 package com.neuromaniac.phantomfetch.xposed
 
 import android.content.ContentProvider
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.net.Uri
 import android.os.Binder
@@ -11,26 +12,45 @@ import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private const val TAG = "PhantomFetchHook"
 private const val TARGET_PKG = "com.android.providers.downloads"
 private const val PROVIDER_CLASS = "com.android.providers.downloads.DownloadProvider"
 private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
 
+private const val CONFIG_CACHE_TTL_MS = 5_000L
+private const val CONFIG_TIMEOUT_MS = 250L
+private const val PREPARE_TIMEOUT_MS = 800L
+private const val CONFIRM_TIMEOUT_MS = 300L
+
 /**
- * Intercepts DownloadProvider.insert(Uri, ContentValues) inside the single system process
- * com.android.providers.downloads so downloads from Grok, Claude, browsers, 4PDA, etc. are
- * captured with zero per-app LSPosed scope entries.
+ * Intercepts DownloadProvider.insert(Uri, ContentValues) inside com.android.providers.downloads.
  *
- * Strict safety contract:
- *  - Never returns null (callers crash with NPE).
- *  - Always fail-open: any error falls straight through to chain.proceed().
- *  - No network I/O inside insert().
- *  - Reads auth headers from http_header_N plus legacy cookiedata/useragent/referer.
- *  - On accepted handoff, delegates a harmless sentinel row (destination=6, status=200) to the
- *    original insert() so callers receive a real content://downloads/... Uri without double-fetch.
+ * Hardened contract:
+ *  - Never returns null.
+ *  - Always fail-open on error or IPC timeout.
+ *  - Caches bridge config in-memory for 5s so insert() stays fast on HyperOS.
+ *  - Uses bounded ExecutorService timeouts so a frozen/dead PhantomFetch never hangs DownloadProvider.
+ *  - Checks BOTH real UID-derived calling packages and notificationpackage against the blacklist.
+ *  - Two-phase handoff (prepare -> sentinel insert -> confirm / abort) eliminates double downloads.
  */
 class PhantomFetchHook : XposedModule() {
+
+    private data class CachedConfig(
+        val enabled: Boolean,
+        val pauseUntilMs: Long,
+        val extraBlacklist: Set<String>,
+    )
+
+    private val ipcExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "pf-bridge-ipc").apply { isDaemon = true }
+    }
+    private val cachedConfig = AtomicReference(CachedConfig(true, 0L, emptySet()))
+    private val cachedAtMs = AtomicLong(0L)
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         log(Log.INFO, TAG, "Loaded in ${param.processName} (api=$apiVersion)")
@@ -60,20 +80,17 @@ class PhantomFetchHook : XposedModule() {
         val values = chain.getArg(1) as? ContentValues ?: return chain.proceed()
         val provider = chain.thisObject as? ContentProvider ?: return chain.proceed()
         val context = provider.context ?: return chain.proceed()
+
+        // Capture authentic caller UID & packages BEFORE clearing calling identity.
+        val callingUid = Binder.getCallingUid()
         val callingPkg = runCatching { provider.callingPackage }.getOrNull()
+        val uidPackages = runCatching {
+            context.packageManager.getPackagesForUid(callingUid)?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
 
         return try {
             val resolver = context.contentResolver
-            val configToken = Binder.clearCallingIdentity()
-            val configBundle = try {
-                resolver.call(BRIDGE_URI, "get_config", null, null)
-            } finally {
-                Binder.restoreCallingIdentity(configToken)
-            }
-
-            val enabled = configBundle?.getBoolean("enabled", true) ?: true
-            val pauseUntilMs = configBundle?.getLong("pause_until_ms", 0L) ?: 0L
-            val extraBlacklist = configBundle?.getStringArrayList("extra_blacklist")?.toSet().orEmpty()
+            val config = fetchConfigCached(resolver)
 
             val headerEntries = ArrayList<Pair<String, String?>>()
             for (key in values.keySet()) {
@@ -98,14 +115,15 @@ class PhantomFetchHook : XposedModule() {
                 title = values.getAsString("title") ?: values.getAsString("_display_name"),
                 description = values.getAsString("description"),
                 headers = headers,
+                callingPackages = uidPackages,
             )
 
             val decision = DownloadInterceptPolicy.evaluate(
                 req = raw,
-                enabled = enabled,
-                pauseUntilMs = pauseUntilMs,
+                enabled = config.enabled,
+                pauseUntilMs = config.pauseUntilMs,
                 nowMs = System.currentTimeMillis(),
-                extraBlacklist = extraBlacklist,
+                extraBlacklist = config.extraBlacklist,
             )
 
             val intercept = decision as? DownloadInterceptPolicy.Decision.Intercept
@@ -120,19 +138,18 @@ class PhantomFetchHook : XposedModule() {
                 putString("headers_json", JSONObject(intercept.headers).toString())
             }
 
-            val token = Binder.clearCallingIdentity()
-            val reply = try {
-                resolver.call(BRIDGE_URI, "enqueue", null, payload)
-            } finally {
-                Binder.restoreCallingIdentity(token)
+            // Phase 1: prepare (task saved PAUSED, DownloadService NOT started yet).
+            val prepReply = callBridgeWithTimeout(resolver, "prepare", payload, PREPARE_TIMEOUT_MS)
+            val accepted = prepReply?.getBoolean("accepted", false) == true
+            val taskId = prepReply?.getString("task_id")
+            val dedup = prepReply?.getBoolean("deduplicated", false) == true
+            if (!accepted || taskId.isNullOrBlank()) {
+                return chain.proceed()
             }
 
-            val accepted = reply?.getBoolean("accepted", false) == true
-            if (!accepted) return chain.proceed()
-
-            // Verified on HyperOS OS3.0 Row 1: destination=6 + sentinel URI + status=200
-            // yields a real content://downloads/... Uri without triggering a duplicate fetch.
-            val displayTitle = intercept.title ?: intercept.uri.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
+            // Phase 2: write harmless sentinel row (destination=6, status=200) to avoid NPE and double fetch.
+            val displayTitle = intercept.title
+                ?: intercept.uri.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
             val sentinelValues = ContentValues().apply {
                 put("uri", DownloadInterceptPolicy.SENTINEL_URI)
                 put("destination", DownloadInterceptPolicy.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD)
@@ -150,11 +167,64 @@ class PhantomFetchHook : XposedModule() {
                 chain.proceed(arrayOf(originalUri, sentinelValues))
             }.getOrNull()
 
-            // Never return null: fall back to original insert if sentinel row failed.
-            sentinelResult ?: chain.proceed()
+            val phase2Payload = Bundle().apply {
+                putString("task_id", taskId)
+                putBoolean("deduplicated", dedup)
+            }
+            if (sentinelResult != null) {
+                callBridgeWithTimeout(resolver, "confirm", phase2Payload, CONFIRM_TIMEOUT_MS)
+                sentinelResult
+            } else {
+                // Sentinel failed -> abort prepared task so only the original DownloadProvider runs.
+                callBridgeWithTimeout(resolver, "abort", phase2Payload, CONFIRM_TIMEOUT_MS)
+                chain.proceed()
+            }
         } catch (t: Throwable) {
             log(Log.WARN, TAG, "Fail-open on DownloadProvider.insert: ${t.message}")
             chain.proceed()
+        }
+    }
+
+    private fun fetchConfigCached(resolver: ContentResolver): CachedConfig {
+        val now = System.currentTimeMillis()
+        if (now - cachedAtMs.get() < CONFIG_CACHE_TTL_MS) {
+            return cachedConfig.get()
+        }
+        val bundle = callBridgeWithTimeout(resolver, "get_config", null, CONFIG_TIMEOUT_MS)
+        if (bundle != null) {
+            val fresh = CachedConfig(
+                enabled = bundle.getBoolean("enabled", true),
+                pauseUntilMs = bundle.getLong("pause_until_ms", 0L),
+                extraBlacklist = bundle.getStringArrayList("extra_blacklist")?.toSet().orEmpty(),
+            )
+            cachedConfig.set(fresh)
+            cachedAtMs.set(now)
+            return fresh
+        }
+        return cachedConfig.get()
+    }
+
+    private fun callBridgeWithTimeout(
+        resolver: ContentResolver,
+        method: String,
+        extras: Bundle?,
+        timeoutMs: Long,
+    ): Bundle? {
+        val future = ipcExecutor.submit<Bundle?> {
+            val token = Binder.clearCallingIdentity()
+            try {
+                resolver.call(BRIDGE_URI, method, null, extras)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
         }
     }
 }

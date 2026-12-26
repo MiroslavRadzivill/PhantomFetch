@@ -60,6 +60,7 @@ object DownloadInterceptPolicy {
         val title: String?,
         val description: String?,
         val headers: Map<String, String> = emptyMap(),
+        val callingPackages: Set<String> = emptySet(),
     )
 
     sealed class Decision {
@@ -94,11 +95,20 @@ object DownloadInterceptPolicy {
             return Decision.PassThrough("non_http_scheme")
         }
 
-        val srcPkg = req.notificationPackage?.takeIf { it.isNotBlank() }
-            ?: req.callingPackage?.takeIf { it.isNotBlank() }
-        if (srcPkg != null && (srcPkg in DEFAULT_BLACKLIST || srcPkg in extraBlacklist)) {
-            return Decision.PassThrough("blacklisted_pkg:$srcPkg")
+        // Security: check BOTH UID-derived caller packages and caller-supplied notificationpackage.
+        val allBlacklist = DEFAULT_BLACKLIST + extraBlacklist
+        val candidates = buildSet {
+            req.callingPackage?.takeIf { it.isNotBlank() }?.let(::add)
+            req.notificationPackage?.takeIf { it.isNotBlank() }?.let(::add)
+            req.callingPackages.filterTo(this) { it.isNotBlank() }
         }
+        val blockedPkg = candidates.firstOrNull { it in allBlacklist }
+        if (blockedPkg != null) {
+            return Decision.PassThrough("blacklisted_pkg:$blockedPkg")
+        }
+        val srcPkg = req.callingPackage?.takeIf { it.isNotBlank() }
+            ?: req.callingPackages.firstOrNull { it.isNotBlank() }
+            ?: req.notificationPackage?.takeIf { it.isNotBlank() }
 
         // Skip cache/system partitions and already-downloaded registrations (destination=6).
         when (req.destination) {
