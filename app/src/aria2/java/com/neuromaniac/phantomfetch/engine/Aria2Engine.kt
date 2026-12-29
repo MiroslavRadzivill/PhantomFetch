@@ -206,10 +206,14 @@ object Aria2Engine {
         val localTorrent = resolveLocalTorrent(url)
         if (localTorrent != null && localTorrent.isFile) {
             val b64 = Base64.encodeToString(localTorrent.readBytes(), Base64.NO_WRAP)
-            return Aria2Native.call(
-                "aria2.addTorrent",
-                JSONArray().put(b64).put(JSONArray()).put(opts),
-            ) as String
+            return try {
+                Aria2Native.call(
+                    "aria2.addTorrent",
+                    JSONArray().put(b64).put(JSONArray()).put(opts),
+                ) as String
+            } catch (t: Throwable) {
+                findAndResumeByDuplicateError(t.message) ?: throw t
+            }
         }
 
         if (!isTorrentOrSpecial(url) && task.fileName.isNotBlank()) {
@@ -224,10 +228,53 @@ object Aria2Engine {
             }
             if (hdrArr.length() > 0) opts.put("header", hdrArr)
         }
-        return Aria2Native.call(
-            "aria2.addUri",
-            JSONArray().put(JSONArray().put(url)).put(opts),
-        ) as String
+        return try {
+            Aria2Native.call(
+                "aria2.addUri",
+                JSONArray().put(JSONArray().put(url)).put(opts),
+            ) as String
+        } catch (t: Throwable) {
+            findAndResumeByDuplicateError(t.message) ?: throw t
+        }
+    }
+
+    private val dupInfoHashRegex = Regex("""Info hash\s+([0-9a-fA-F]{40,64})\s+is already""", RegexOption.IGNORE_CASE)
+
+    private fun findAndResumeByDuplicateError(message: String?): String? {
+        val hash = dupInfoHashRegex.find(message.orEmpty())?.groupValues?.getOrNull(1)?.lowercase()
+            ?: return null
+        val gid = findGidByInfoHash(hash) ?: return null
+        runCatching {
+            val st = tellStatus(gid)
+            when (st.optString("status")) {
+                "paused" -> Aria2Native.call("aria2.unpause", JSONArray().put(gid))
+                "error" -> Aria2Native.call("phantom.retryDownload", JSONArray().put(gid))
+            }
+        }
+        return gid
+    }
+
+    private fun findGidByInfoHash(hash: String): String? {
+        val lists = listOfNotNull(
+            runCatching { Aria2Native.call("aria2.tellActive") as? JSONArray }.getOrNull(),
+            runCatching {
+                Aria2Native.call("aria2.tellWaiting", JSONArray().put(0).put(100)) as? JSONArray
+            }.getOrNull(),
+        )
+        for (arr in lists) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val bt = obj.optJSONObject("bittorrent")
+                val h = obj.optString("infoHash").lowercase()
+                val h1 = bt?.optString("infoHashV1")?.lowercase().orEmpty()
+                val h2 = bt?.optString("infoHashV2")?.lowercase().orEmpty()
+                if (h == hash || h1 == hash || h2 == hash) {
+                    val gid = obj.optString("gid")
+                    if (gid.isNotBlank()) return gid
+                }
+            }
+        }
+        return null
     }
 
     private fun resolveLocalTorrent(url: String): File? = when {

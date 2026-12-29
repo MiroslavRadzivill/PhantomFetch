@@ -188,20 +188,54 @@ class MainActivity : ComponentActivity() {
     private fun enqueueTorrentUri(app: PhantomFetchApp, uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val torrentDir = File(filesDir, "torrents").apply { mkdirs() }
-            val localFile = File(torrentDir, "${UUID.randomUUID()}.torrent")
+            val tmpFile = File(torrentDir, "${UUID.randomUUID()}.torrent.tmp")
             val ok = runCatching {
                 contentResolver.openInputStream(uri)?.use { inp ->
-                    localFile.outputStream().use { out -> inp.copyTo(out) }
-                } != null && localFile.length() > 0L
+                    tmpFile.outputStream().use { out -> inp.copyTo(out) }
+                } != null && tmpFile.length() > 0L
             }.getOrDefault(false)
             if (!ok) {
-                localFile.delete()
+                tmpFile.delete()
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@MainActivity, "Не удалось прочитать .torrent файл", Toast.LENGTH_SHORT).show()
                 }
                 return@launch
             }
-            val displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent.torrent" } ?: "torrent.torrent"
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            tmpFile.inputStream().use { inp ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val sha256 = md.digest().joinToString("") { "%02x".format(it) }
+            val localFile = File(torrentDir, "$sha256.torrent")
+            if (!localFile.exists()) {
+                if (!tmpFile.renameTo(localFile)) {
+                    tmpFile.copyTo(localFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } else {
+                tmpFile.delete()
+            }
+            val canonical = "torrent:$sha256"
+            val existing = app.db.downloadDao().findActiveByCanonicalUrl(canonical)
+            if (existing != null) {
+                withContext(Dispatchers.Main) {
+                    DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
+                    Toast.makeText(this@MainActivity, "Уже в очереди: ${existing.fileName}", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val displayName = runCatching {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+                }
+            }.getOrNull()
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent.torrent" }
+                ?: "torrent.torrent"
             val id = UUID.randomUUID().toString()
             val stagingDir = File(getExternalFilesDir("staging"), id).apply { mkdirs() }
             app.db.downloadDao().upsert(
@@ -209,7 +243,7 @@ class MainActivity : ComponentActivity() {
                     id = id,
                     url = "file://${localFile.absolutePath}",
                     originalUrl = displayName,
-                    canonicalUrl = "torrent:$id",
+                    canonicalUrl = canonical,
                     fileName = displayName,
                     mimeType = "application/x-bittorrent",
                     subDir = "Torrents",
@@ -217,8 +251,8 @@ class MainActivity : ComponentActivity() {
                     status = DownloadStatus.QUEUED,
                 ),
             )
-            DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
             withContext(Dispatchers.Main) {
+                DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
                 Toast.makeText(this@MainActivity, "Торрент добавлен в очередь", Toast.LENGTH_SHORT).show()
             }
         }

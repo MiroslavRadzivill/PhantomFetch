@@ -80,21 +80,41 @@ class ShareActivity : ComponentActivity() {
                 return
             }
             val torrentDir = File(filesDir, "torrents").apply { mkdirs() }
-            val localFile = File(torrentDir, "${UUID.randomUUID()}.torrent")
+            val tmpFile = File(torrentDir, "${UUID.randomUUID()}.torrent.tmp")
             val copied = runCatching {
                 contentResolver.openInputStream(dataUri)?.use { inp ->
-                    localFile.outputStream().use { out -> inp.copyTo(out) }
-                } != null && localFile.length() > 0L
+                    tmpFile.outputStream().use { out -> inp.copyTo(out) }
+                } != null && tmpFile.length() > 0L
             }.getOrDefault(false)
             if (copied) {
-                val displayName = dataUri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent.torrent" } ?: "torrent.torrent"
-                enqueueDirect(app, "file://${localFile.absolutePath}", displayName, "application/x-bittorrent", emptyMap(), false)
-                Toast.makeText(this, "Торрент добавлен в очередь", Toast.LENGTH_SHORT).show()
+                val sha256 = sha256Hex(tmpFile)
+                val localFile = File(torrentDir, "$sha256.torrent")
+                if (!localFile.exists()) {
+                    if (!tmpFile.renameTo(localFile)) {
+                        tmpFile.copyTo(localFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } else {
+                    tmpFile.delete()
+                }
+                val displayName = resolveDisplayName(dataUri)
+                enqueueDirect(
+                    app = app,
+                    streamUrl = "file://${localFile.absolutePath}",
+                    title = displayName,
+                    mimeType = "application/x-bittorrent",
+                    headers = emptyMap(),
+                    isHls = false,
+                    originalUrl = displayName,
+                    canonicalOverride = "torrent:$sha256",
+                    toastOnDone = "Торрент добавлен в очередь",
+                    finishAfter = true,
+                )
             } else {
-                localFile.delete()
+                tmpFile.delete()
                 Toast.makeText(this, "Не удалось прочитать .torrent файл", Toast.LENGTH_SHORT).show()
+                finish()
             }
-            finish()
             return
         }
 
@@ -116,17 +136,31 @@ class ShareActivity : ComponentActivity() {
                 finish()
                 return
             }
-            enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))
-            Toast.makeText(this, "PhantomFetch: добавлено в очередь", Toast.LENGTH_SHORT).show()
-            finish()
+            enqueueDirect(
+                app = app,
+                streamUrl = url,
+                title = null,
+                mimeType = null,
+                headers = emptyMap(),
+                isHls = HlsDownloader.isHlsUrl(url),
+                toastOnDone = "PhantomFetch: добавлено в очередь",
+                finishAfter = true,
+            )
             return
         }
 
         val needsYtDlp = VideoExtractor.isYtDlpPlatformUrl(url)
         if (!VideoExtractor.isSupportedUrl(url) && !needsYtDlp) {
-            enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))
-            Toast.makeText(this, "PhantomFetch: добавлено в очередь", Toast.LENGTH_SHORT).show()
-            finish()
+            enqueueDirect(
+                app = app,
+                streamUrl = url,
+                title = null,
+                mimeType = null,
+                headers = emptyMap(),
+                isHls = HlsDownloader.isHlsUrl(url),
+                toastOnDone = "PhantomFetch: добавлено в очередь",
+                finishAfter = true,
+            )
             return
         }
         if (needsYtDlp && YtDlpEngine.isAvailable) {
@@ -264,29 +298,70 @@ class ShareActivity : ComponentActivity() {
         isHls: Boolean,
         originalUrl: String = streamUrl,
         useYtDlp: Boolean = false,
+        canonicalOverride: String? = null,
+        toastOnDone: String? = null,
+        finishAfter: Boolean = false,
     ) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val fileName = FilenameSanitizer.sanitize(title, streamUrl, mimeType)
-            val subDir = FetchBridgeProvider.classifySubDir(fileName, mimeType)
-            val id = UUID.randomUUID().toString()
-            val stagingDir = File(getExternalFilesDir("staging"), id).apply { mkdirs() }
-            val task = DownloadTaskEntity(
-                id = id,
-                url = streamUrl,
-                originalUrl = originalUrl,
-                canonicalUrl = FetchBridgeProvider.canonicalizeUrl(streamUrl),
-                fileName = fileName,
-                mimeType = mimeType,
-                subDir = subDir,
-                partPath = File(stagingDir, "$fileName.part").absolutePath,
-                headersJson = JSONObject(headers).toString(),
-                isHls = isHls,
-                useYtDlp = useYtDlp,
-                status = DownloadStatus.QUEUED,
-            )
-            app.db.downloadDao().upsert(task)
-            DownloadService.start(app, DownloadService.ACTION_PROCESS_QUEUE)
+            val canonical = canonicalOverride ?: FetchBridgeProvider.canonicalizeUrl(streamUrl)
+            val existing = app.db.downloadDao().findActiveByCanonicalUrl(canonical)
+            if (existing == null) {
+                val fileName = FilenameSanitizer.sanitize(title, streamUrl, mimeType)
+                val subDir = FetchBridgeProvider.classifySubDir(fileName, mimeType)
+                val id = UUID.randomUUID().toString()
+                val stagingDir = File(getExternalFilesDir("staging"), id).apply { mkdirs() }
+                val task = DownloadTaskEntity(
+                    id = id,
+                    url = streamUrl,
+                    originalUrl = originalUrl,
+                    canonicalUrl = canonical,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    subDir = subDir,
+                    partPath = File(stagingDir, "$fileName.part").absolutePath,
+                    headersJson = JSONObject(headers).toString(),
+                    isHls = isHls,
+                    useYtDlp = useYtDlp,
+                    status = DownloadStatus.QUEUED,
+                )
+                app.db.downloadDao().upsert(task)
+            }
+            withContext(Dispatchers.Main) {
+                DownloadService.start(app, DownloadService.ACTION_PROCESS_QUEUE)
+                if (toastOnDone != null) {
+                    val msg = if (existing != null) "Уже в очереди: ${existing.fileName}" else toastOnDone
+                    Toast.makeText(this@ShareActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+                if (finishAfter) {
+                    finish()
+                }
+            }
         }
+    }
+
+    private fun resolveDisplayName(uri: android.net.Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val name = c.getString(0)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent.torrent" } ?: "torrent.torrent"
+    }
+
+    private fun sha256Hex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 }
 

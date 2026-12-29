@@ -32,6 +32,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -41,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queueMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val lastNotifMs = ConcurrentHashMap<String, Long>()
@@ -68,7 +71,10 @@ class DownloadService : Service() {
                 Aria2Engine.ensureReady(this@DownloadService, app.prefs.current().maxThreadsPerFile)
             }
             val stuck = app.db.downloadDao().getByStatus(DownloadStatus.RUNNING)
-            stuck.forEach { app.db.downloadDao().updateStatus(it.id, DownloadStatus.QUEUED) }
+            if (stuck.isNotEmpty()) {
+                stuck.forEach { app.db.downloadDao().updateStatus(it.id, DownloadStatus.QUEUED) }
+                scheduleQueue()
+            }
         }
     }
 
@@ -79,7 +85,12 @@ class DownloadService : Service() {
         val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
 
         when (action) {
-            ACTION_PROCESS_QUEUE -> scheduleQueue()
+            ACTION_PROCESS_QUEUE -> {
+                if (activeJobs.isEmpty()) {
+                    startForegroundCompat("Обработка очереди...")
+                }
+                scheduleQueue()
+            }
             ACTION_RESUME_WAITING -> {
                 if (app.prefs.current().autoResumeOnNetwork) {
                     scope.launch {
@@ -245,27 +256,34 @@ class DownloadService : Service() {
 
     private fun scheduleQueue() {
         scope.launch {
-            val maxParallel = app.prefs.current().maxParallelFiles.coerceIn(1, 3)
-            val queued = app.db.downloadDao().getByStatus(DownloadStatus.QUEUED)
-            for (task in queued) {
-                if (activeJobs.size >= maxParallel) break
-                if (activeJobs.containsKey(task.id)) continue
-                if (!app.networkWatchdog.isAllowedNow(task.forceOverridePolicy)) {
-                    app.db.downloadDao().updateStatus(task.id, DownloadStatus.WAITING_NETWORK)
-                    notifyWaiting(task)
-                    continue
+            queueMutex.withLock {
+                val maxParallel = app.prefs.current().maxParallelFiles.coerceIn(1, 4)
+                val queued = app.db.downloadDao().getByStatus(DownloadStatus.QUEUED)
+                for (task in queued) {
+                    if (activeJobs.size >= maxParallel) break
+                    if (activeJobs.containsKey(task.id)) continue
+                    if (!app.networkWatchdog.isAllowedNow(task.forceOverridePolicy)) {
+                        app.db.downloadDao().updateStatus(task.id, DownloadStatus.WAITING_NETWORK)
+                        notifyWaiting(task)
+                        continue
+                    }
+                    app.db.downloadDao().updateStatus(task.id, DownloadStatus.RUNNING)
+                    startForegroundCompat("Загрузка (${activeJobs.size + 1}): ${task.fileName}")
+                    val flag = AtomicBoolean(false)
+                    cancelFlags[task.id] = flag
+                    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                        runTask(task, flag)
+                    }
+                    activeJobs[task.id] = job
+                    job.start()
                 }
-                startForegroundCompat("Загрузка (${activeJobs.size + 1}): ${task.fileName}")
-                val flag = AtomicBoolean(false)
-                cancelFlags[task.id] = flag
-                val job = scope.launch { runTask(task, flag) }
-                activeJobs[task.id] = job
+                stopForegroundIfIdle()
             }
-            stopForegroundIfIdle()
         }
     }
 
     private suspend fun runTask(initialTask: DownloadTaskEntity, cancelled: AtomicBoolean) {
+        val currentJob = kotlin.coroutines.coroutineContext[Job]
         var task = initialTask
         try {
             app.db.downloadDao().updateStatus(task.id, DownloadStatus.RUNNING)
@@ -408,18 +426,20 @@ class DownloadService : Service() {
         } catch (_: CancellationException) {
             // Pause/cancel handler updates status.
         } catch (net: NetworkLostException) {
+            val latest = app.db.downloadDao().getById(task.id) ?: task
             app.db.downloadDao().upsert(
-                task.copy(
+                latest.copy(
                     status = if (app.prefs.current().autoResumeOnNetwork) DownloadStatus.WAITING_NETWORK else DownloadStatus.FAILED,
                     speedBps = 0L,
                     errorMessage = net.message,
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
-            if (app.prefs.current().autoResumeOnNetwork) notifyWaiting(task)
+            if (app.prefs.current().autoResumeOnNetwork) notifyWaiting(latest)
         } catch (t: Throwable) {
+            val latest = app.db.downloadDao().getById(task.id) ?: task
             app.db.downloadDao().upsert(
-                task.copy(
+                latest.copy(
                     status = DownloadStatus.FAILED,
                     speedBps = 0L,
                     errorMessage = t.message ?: "Ошибка загрузки",
@@ -427,8 +447,12 @@ class DownloadService : Service() {
                 ),
             )
         } finally {
-            activeJobs.remove(task.id)
-            cancelFlags.remove(task.id)
+            if (currentJob != null) {
+                activeJobs.remove(task.id, currentJob)
+            } else {
+                activeJobs.remove(task.id)
+            }
+            cancelFlags.remove(task.id, cancelled)
             lastNotifMs.remove(task.id)
             scheduleQueue()
         }
