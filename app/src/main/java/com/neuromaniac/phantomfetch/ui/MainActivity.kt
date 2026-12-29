@@ -717,20 +717,24 @@ private fun EmptyStateCard(
             Spacer(Modifier.height(6.dp))
             Text(subtitle, color = FetchPalette.TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = onAddLink,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
                 ) {
                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Ссылка / Magnet")
+                    Text("Ссылка", maxLines = 1, softWrap = false)
                 }
                 if (Aria2Engine.isAvailable) {
-                    OutlinedButton(onClick = onPickTorrent) {
+                    OutlinedButton(
+                        onClick = onPickTorrent,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
                         Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(".torrent")
+                        Text(".torrent", maxLines = 1, softWrap = false)
                     }
                 }
             }

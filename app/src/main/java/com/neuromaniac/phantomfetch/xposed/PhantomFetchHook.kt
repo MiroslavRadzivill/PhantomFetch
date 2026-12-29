@@ -163,7 +163,8 @@ class PhantomFetchHook : XposedModule() {
             val taskId = prepReply?.getString("task_id")
             val dedup = prepReply?.getBoolean("deduplicated", false) == true
             if (!accepted || taskId.isNullOrBlank()) {
-                val why = if (prepReply == null) "таймаут/недоступен мост" else "отклонён"
+                val why = prepReply?.getString("reason")
+                    ?: if (prepReply == null) "таймаут/недоступен мост" else "отклонён"
                 log(Log.WARN, TAG, "Prepare failed ($why) for $callerLabel")
                 recordEventAsync(resolver, "$callerLabel → системный ($why)")
                 return chain.proceed()
@@ -172,7 +173,19 @@ class PhantomFetchHook : XposedModule() {
             // Phase 2: write harmless sentinel row (destination=6, status=200) to avoid NPE and double fetch.
             val displayTitle = intercept.title
                 ?: intercept.uri.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
-            val sentinelValues = ContentValues().apply {
+            val sentinelValues = ContentValues(values).apply {
+                // Strip request/auth headers & file paths so DownloadProvider never touches network or storage.
+                val toRemove = keySet().filter {
+                    it.startsWith("http_header_") ||
+                        it == "cookiedata" ||
+                        it == "useragent" ||
+                        it == "referer" ||
+                        it == "hint" ||
+                        it == "_data" ||
+                        it == "local_filename" ||
+                        it == "etag"
+                }
+                toRemove.forEach { remove(it) }
                 put("uri", DownloadInterceptPolicy.SENTINEL_URI)
                 put("destination", DownloadInterceptPolicy.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD)
                 put("status", 200)
@@ -180,19 +193,18 @@ class PhantomFetchHook : XposedModule() {
                 put("is_visible_in_downloads_ui", 0)
                 put("title", displayTitle)
                 put("_display_name", displayTitle)
-                values.getAsString("notificationpackage")?.let { put("notificationpackage", it) }
-                values.getAsString("notificationclass")?.let { put("notificationclass", it) }
-                values.getAsString("notificationextras")?.let { put("notificationextras", it) }
-                values.getAsString("description")?.let { put("description", it) }
-                values.getAsInteger("is_public_api")?.let { put("is_public_api", it) }
                 if (!intercept.mimeType.isNullOrBlank()) {
                     put("mimetype", intercept.mimeType)
                 }
             }
             val originalUri = chain.args[0]
-            val sentinelResult = runCatching {
+            var sentinelErr: String? = null
+            val sentinelResult = try {
                 chain.proceed(arrayOf(originalUri, sentinelValues))
-            }.getOrNull()
+            } catch (t: Throwable) {
+                sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
+                null
+            }
 
             val phase2Payload = Bundle().apply {
                 putString("task_id", taskId)
@@ -206,7 +218,9 @@ class PhantomFetchHook : XposedModule() {
             } else {
                 // Sentinel failed -> abort prepared task so only the original DownloadProvider runs.
                 callBridgeWithTimeout(resolver, "abort", phase2Payload, CONFIRM_TIMEOUT_MS)
-                recordEventAsync(resolver, "$callerLabel → системный (ошибка sentinel)")
+                val detail = sentinelErr ?: "null return"
+                log(Log.WARN, TAG, "Sentinel failed for $callerLabel: $detail")
+                recordEventAsync(resolver, "$callerLabel → системный (sentinel: $detail)")
                 chain.proceed()
             }
         } catch (t: Throwable) {

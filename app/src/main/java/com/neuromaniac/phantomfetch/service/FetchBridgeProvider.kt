@@ -46,7 +46,10 @@ class FetchBridgeProvider : ContentProvider() {
             callerUid == android.os.Process.SYSTEM_UID ||
             ctx.packageManager.getPackagesForUid(callerUid)?.contains(DOWNLOAD_PROVIDER_PKG) == true
         if (!allowed) {
-            return Bundle().apply { putBoolean("accepted", false) }
+            return Bundle().apply {
+                putBoolean("accepted", false)
+                putString("reason", "caller_denied:uid=$callerUid")
+            }
         }
 
         return when (method) {
@@ -138,7 +141,10 @@ class FetchBridgeProvider : ContentProvider() {
 
     private fun handlePrepare(app: PhantomFetchApp, extras: Bundle?): Bundle {
         val uri = extras?.getString("uri")?.takeIf { it.isNotBlank() }
-            ?: return Bundle().apply { putBoolean("accepted", false) }
+            ?: return Bundle().apply {
+                putBoolean("accepted", false)
+                putString("reason", "empty_uri")
+            }
         val title = extras.getString("title")
         val mime = extras.getString("mime_type")
         val sourcePkg = extras.getString("source_pkg")
@@ -178,8 +184,11 @@ class FetchBridgeProvider : ContentProvider() {
                 putBoolean("deduplicated", false)
                 putString("task_id", id)
             }
-        }.getOrElse {
-            Bundle().apply { putBoolean("accepted", false) }
+        }.getOrElse { err ->
+            Bundle().apply {
+                putBoolean("accepted", false)
+                putString("reason", "err:${err.javaClass.simpleName}:${err.message}")
+            }
         }
     }
 
