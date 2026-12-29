@@ -203,7 +203,7 @@ fun AddTaskSheet(
             )
             AnimatedVisibility(visible = showAdvanced) {
                 Text(
-                    text = "Прямые файлы, HLS (.m3u8), DASH (.mpd), Metalink 4, SFTP, eD2k, Magnet и .torrent скачиваются через движок aria2-next с докачкой и проверкой целостности. Загрузки из Chrome передавай через «Поделиться → PhantomFetch».",
+                    text = "Прямые файлы, HLS (.m3u8), DASH (.mpd), Metalink 4, SFTP, eD2k, Magnet и .torrent скачиваются через движок aria2-next с докачкой и проверкой целостности. Для Chrome работает прямой перехват (или «Поделиться → PhantomFetch»).",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                 )
@@ -589,12 +589,16 @@ fun DiagnosticsSheet(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Движок aria2-next", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                             TinyBadge(
-                                label = if (aria2Version != null) "v$aria2Version" else "OFF",
-                                color = if (aria2Version != null) c.success else c.danger,
+                                label = if (aria2Version != null) "v$aria2Version" else "СПИТ",
+                                color = if (aria2Version != null) c.success else c.textSecondary,
                             )
                         }
                         Text(
-                            "HTTP(S) • Magnet • .torrent • SFTP • eD2k • HLS • DASH • Metalink 4",
+                            if (aria2Version != null) {
+                                "HTTP(S) • Magnet • .torrent • SFTP • eD2k • HLS • DASH • Metalink 4"
+                            } else {
+                                "Спит до первой загрузки — экономит RAM и батарею"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -639,7 +643,7 @@ fun DiagnosticsSheet(
                         ok = xposedStatus.downloadProviderInScope,
                         title = "DownloadManager ($DM_PROVIDER_PKG)",
                         subtitle = if (xposedStatus.downloadProviderInScope) {
-                            "Активен для 4PDA, Grok, Claude и др. Для Chrome используй «Поделиться»."
+                            "Активен для 4PDA, Chrome, Grok, Claude и др."
                         } else {
                             "Добавь в скоуп LSPosed"
                         },

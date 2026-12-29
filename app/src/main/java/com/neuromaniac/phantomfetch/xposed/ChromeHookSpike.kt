@@ -107,12 +107,23 @@ object ChromeHookSpike {
     private val gurlFieldsLogged = AtomicBoolean(false)
     private val cachedGurlField = AtomicReference<Field?>(null)
 
+    private data class DeferredDialog(
+        val bridgeRef: WeakReference<Any>,
+        val method: Method,
+        val args: Array<Any?>,
+    )
+
     private val seenGuidStates = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val promptedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val completedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val pendingPrompts = ConcurrentHashMap<String, PendingPrompt>()
     private val pendingNamesByUrl = ConcurrentHashMap<String, String>()
     private val openDialogs = ConcurrentHashMap<String, OpenDialog>()
+    private val deferredDownloadDialogs = java.util.concurrent.ConcurrentLinkedQueue<DeferredDialog>()
+    private val promptInFlightUntilMs = AtomicLong(0L)
+    private val replayingDownloadDialog = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
     private val mutedGuids = ConcurrentHashMap<String, Long>()
     private val mutedNamesByGuid = ConcurrentHashMap<String, String>()
     private val loggedMutedNotifIds = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
@@ -404,8 +415,28 @@ object ChromeHookSpike {
             res
         }
 
-        // Lightweight read-only timing diagnostics for Chrome's own dialogs & publish step.
-        hookAllByName(module, splitCl, DOWNLOAD_DIALOG, "showDialog") { _, chain ->
+        // Defer Chrome's duplicate/location dialog while our PhantomFetch prompt is active
+        // so the user never sees two stacked dialogs.
+        hookAllByName(module, splitCl, DOWNLOAD_DIALOG, "showDialog") { method, chain ->
+            val shouldDefer = replayingDownloadDialog.get() != true && (
+                pendingPrompts.isNotEmpty() ||
+                    openDialogs.isNotEmpty() ||
+                    System.currentTimeMillis() < promptInFlightUntilMs.get()
+                )
+            if (shouldDefer) {
+                val bridge = chain.thisObject
+                if (bridge != null) {
+                    deferredDownloadDialogs.add(
+                        DeferredDialog(
+                            bridgeRef = WeakReference(bridge),
+                            method = method,
+                            args = chain.args.toTypedArray(),
+                        ),
+                    )
+                    emit(module, "chrome dlg=DownloadDialog deferred")
+                    return@hookAllByName null
+                }
+            }
             emit(module, "chrome dlg=DownloadDialog")
             chain.proceed()
         }
@@ -453,6 +484,7 @@ object ChromeHookSpike {
                 // Register pending prompt BEFORE sending PAUSE so we never miss the isPaused=true callback.
                 val pending = PendingPrompt(AtomicReference(c))
                 pendingPrompts[c.guid] = pending
+                promptInFlightUntilMs.set(System.currentTimeMillis() + 2_500L)
                 if (c.fileName.isNotBlank()) {
                     mutedNamesByGuid[c.guid] = c.fileName
                 }
@@ -460,6 +492,8 @@ object ChromeHookSpike {
                 if (!pausedOk) {
                     pendingPrompts.remove(c.guid)
                     pending.decidedOrShown.set(true)
+                    promptInFlightUntilMs.set(0L)
+                    replayDeferredDownloadDialogs(module)
                     emit(module, "chrome skip=pause_failed url=${short(c.url, 44)}")
                     return@submit
                 }
@@ -597,6 +631,8 @@ object ChromeHookSpike {
             .setPositiveButton("В PhantomFetch") { _, _ ->
                 if (decided.compareAndSet(false, true)) {
                     openDialogs.remove(c.guid)
+                    promptInFlightUntilMs.set(0L)
+                    deferredDownloadDialogs.clear()
                     val chosenName = latestFileName.get()
                     handoffToPhantomFetch(module, c.copy(fileName = chosenName))
                 }
@@ -604,9 +640,11 @@ object ChromeHookSpike {
             .setNegativeButton("Оставить в Chrome") { _, _ ->
                 if (decided.compareAndSet(false, true)) {
                     openDialogs.remove(c.guid)
+                    promptInFlightUntilMs.set(0L)
                     if (c.guid !in completedGuids) {
                         sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
                     }
+                    replayDeferredDownloadDialogs(module)
                     emit(module, "chrome choice=keep_chrome url=${short(c.url, 40)}")
                 }
             }
@@ -616,9 +654,11 @@ object ChromeHookSpike {
         dialog.setOnDismissListener {
             openDialogs.remove(c.guid)
             if (decided.compareAndSet(false, true)) {
+                promptInFlightUntilMs.set(0L)
                 if (c.guid !in completedGuids) {
                     sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
                 }
+                replayDeferredDownloadDialogs(module)
                 emit(module, "chrome choice=dismiss_resume url=${short(c.url, 40)}")
             }
         }
@@ -646,9 +686,11 @@ object ChromeHookSpike {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(secondaryText)
         }.onFailure { err ->
             openDialogs.remove(c.guid)
+            promptInFlightUntilMs.set(0L)
             if (decided.compareAndSet(false, true) && c.guid !in completedGuids) {
                 sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
             }
+            replayDeferredDownloadDialogs(module)
             module.log(Log.WARN, TAG, "dialog show err: ${err.message}")
             return
         }
@@ -657,13 +699,36 @@ object ChromeHookSpike {
         scheduler.schedule({
             if (decided.compareAndSet(false, true)) {
                 openDialogs.remove(c.guid)
+                promptInFlightUntilMs.set(0L)
                 activity.runOnUiThread { runCatching { dialog.dismiss() } }
                 if (c.guid !in completedGuids) {
                     sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
                 }
+                replayDeferredDownloadDialogs(module)
                 emit(module, "chrome choice=timeout_resume url=${short(c.url, 40)}")
             }
         }, DIALOG_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun replayDeferredDownloadDialogs(module: XposedModule) {
+        val act = activeActivityRef.get()?.get() ?: run {
+            deferredDownloadDialogs.clear()
+            return
+        }
+        while (true) {
+            val d = deferredDownloadDialogs.poll() ?: break
+            val bridge = d.bridgeRef.get() ?: continue
+            act.runOnUiThread {
+                replayingDownloadDialog.set(true)
+                try {
+                    d.method.invoke(bridge, *d.args)
+                } catch (t: Throwable) {
+                    module.log(Log.WARN, TAG, "replay DownloadDialog err: ${t.message}")
+                } finally {
+                    replayingDownloadDialog.set(false)
+                }
+            }
+        }
     }
 
     private fun updateOpenDialogFileName(matchUrl: String, newName: String) {
@@ -857,7 +922,6 @@ object ChromeHookSpike {
 
     private fun refreshConfigNow(module: XposedModule) {
         val resolver = resolverRef.get() ?: return
-        cachedConfigAtMs.set(System.currentTimeMillis())
         runCatching {
             val b = resolver.call(BRIDGE_URI, "get_config", null, null) ?: return
             cachedConfig.set(
@@ -868,6 +932,7 @@ object ChromeHookSpike {
                     minSizeBytes = b.getLong("min_size_bytes", 128L * 1024L),
                 ),
             )
+            cachedConfigAtMs.set(System.currentTimeMillis())
         }.onFailure {
             module.log(Log.WARN, TAG, "get_config err: ${it.message}")
             cachedConfig.set(ChromeInterceptPolicy.ChromeConfig())
