@@ -624,11 +624,12 @@ object ChromeHookSpike {
         }
         root.addView(metaView)
 
+        val dangerColor = if (isDark) Color.parseColor("#FF8080") else Color.parseColor("#C62828")
         val dialogTheme = if (isDark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
         val dialog = AlertDialog.Builder(activity, dialogTheme)
             .setView(root)
             .setCancelable(true)
-            .setPositiveButton("В PhantomFetch") { _, _ ->
+            .setPositiveButton("PhantomFetch") { _, _ ->
                 if (decided.compareAndSet(false, true)) {
                     openDialogs.remove(c.guid)
                     promptInFlightUntilMs.set(0L)
@@ -637,7 +638,7 @@ object ChromeHookSpike {
                     handoffToPhantomFetch(module, c.copy(fileName = chosenName))
                 }
             }
-            .setNegativeButton("Оставить в Chrome") { _, _ ->
+            .setNegativeButton("В Chrome") { _, _ ->
                 if (decided.compareAndSet(false, true)) {
                     openDialogs.remove(c.guid)
                     promptInFlightUntilMs.set(0L)
@@ -646,6 +647,20 @@ object ChromeHookSpike {
                     }
                     replayDeferredDownloadDialogs(module)
                     emit(module, "chrome choice=keep_chrome url=${short(c.url, 40)}")
+                }
+            }
+            .setNeutralButton("Отмена") { _, _ ->
+                if (decided.compareAndSet(false, true)) {
+                    openDialogs.remove(c.guid)
+                    promptInFlightUntilMs.set(0L)
+                    deferredDownloadDialogs.clear()
+                    if (c.guid !in completedGuids) {
+                        sendChromeDownloadCommand(module, ACTION_CHROME_CANCEL, c.guid)
+                    } else {
+                        mutedGuids.remove(c.guid)
+                        mutedNamesByGuid.remove(c.guid)
+                    }
+                    emit(module, "chrome choice=cancel_all url=${short(c.url, 40)}")
                 }
             }
             .create()
@@ -682,8 +697,18 @@ object ChromeHookSpike {
                     cornerRadius = dp(20).toFloat()
                 },
             )
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(accentColor)
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(secondaryText)
+            listOf(
+                AlertDialog.BUTTON_POSITIVE to accentColor,
+                AlertDialog.BUTTON_NEGATIVE to primaryText,
+                AlertDialog.BUTTON_NEUTRAL to dangerColor,
+            ).forEach { (which, color) ->
+                dialog.getButton(which)?.apply {
+                    setTextColor(color)
+                    isAllCaps = false
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    maxLines = 1
+                }
+            }
         }.onFailure { err ->
             openDialogs.remove(c.guid)
             promptInFlightUntilMs.set(0L)
