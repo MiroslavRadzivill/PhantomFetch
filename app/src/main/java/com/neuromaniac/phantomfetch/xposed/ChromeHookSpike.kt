@@ -453,6 +453,11 @@ object ChromeHookSpike {
         // Log presence of key anchors once into chrome_meta (no invocation).
         dumpSignatures(module, splitCl, DOWNLOAD_BROADCAST_MGR, listOf("onStartCommand"))
         dumpSignatures(module, splitCl, DOWNLOAD_MANAGER_SVC, listOf("onDownloadItemCreated"))
+        runCatching {
+            val ddb = splitCl.loadClass(DOWNLOAD_DIALOG)
+            val info = ddb.declaredMethods.joinToString(" ") { "${it.name}(${sig(it)}):${it.returnType.simpleName}" }
+            emitMeta(module, "DDB $info")
+        }
     }
 
     private fun handleFreshDownload(module: XposedModule, c: ChromeInterceptPolicy.DownloadCandidate) {
@@ -665,6 +670,22 @@ object ChromeHookSpike {
             }
             .create()
         dialog.setCanceledOnTouchOutside(false)
+
+        // Android Back button -> full cancel (same as "Отмена"), never resume silently in Chrome.
+        dialog.setOnCancelListener {
+            openDialogs.remove(c.guid)
+            if (decided.compareAndSet(false, true)) {
+                promptInFlightUntilMs.set(0L)
+                deferredDownloadDialogs.clear()
+                if (c.guid !in completedGuids) {
+                    sendChromeDownloadCommand(module, ACTION_CHROME_CANCEL, c.guid)
+                } else {
+                    mutedGuids.remove(c.guid)
+                    mutedNamesByGuid.remove(c.guid)
+                }
+                emit(module, "chrome choice=back_cancel url=${short(c.url, 40)}")
+            }
+        }
 
         dialog.setOnDismissListener {
             openDialogs.remove(c.guid)
