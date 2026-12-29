@@ -7,10 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.webkit.CookieManager
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,7 +44,6 @@ object ChromeHookSpike {
     }
     private val baseHooksInstalled = AtomicBoolean(false)
     private val splitHooksInstalled = AtomicBoolean(false)
-    private val cookieChecked = AtomicBoolean(false)
     private val gurlSpecChecked = AtomicBoolean(false)
     private val seenGuidStates = Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val resolverRef = AtomicReference<ContentResolver?>(null)
@@ -175,14 +175,6 @@ object ChromeHookSpike {
                                 "fp=${short(filePath, 28)}",
                         )
                     }
-                    // One-shot CookieManager check (logs presence/length only, NEVER cookie value).
-                    if (urlStr.startsWith("http") && cookieChecked.compareAndSet(false, true)) {
-                        val cRes = runCatching {
-                            val ck = CookieManager.getInstance().getCookie(urlStr)
-                            if (ck == null) "null" else "len=${ck.length}"
-                        }.getOrElse { "err:${it.javaClass.simpleName}" }
-                        emitMeta(module, "CookieManager=$cRes")
-                    }
                 } else {
                     emit(module, "chrome DI unexpected argc=${args.size} sig=${sig(method)}")
                 }
@@ -255,7 +247,7 @@ object ChromeHookSpike {
         }
     }
 
-    private val cachedGurlGetter = AtomicReference<Method?>(null)
+    private val cachedGurlField = AtomicReference<Field?>(null)
     private val gurlFieldsLogged = AtomicBoolean(false)
 
     private fun dumpSignatures(
@@ -270,8 +262,12 @@ object ChromeHookSpike {
             return
         }
         val shortCls = className.substringAfterLast('.')
+        val methods = runCatching { cls.declaredMethods.toList() }.getOrElse {
+            emitMeta(module, "ERR $shortCls.declaredMethods:${it.javaClass.simpleName}")
+            return
+        }
         for (mn in methodNames) {
-            val found = cls.declaredMethods.filter { it.name == mn }
+            val found = methods.filter { it.name == mn }
             if (found.isEmpty()) {
                 emitMeta(module, "MISS $shortCls.$mn")
             } else {
@@ -304,72 +300,62 @@ object ChromeHookSpike {
         }
     }
 
+    /**
+     * Read-only GURL extractor: ONLY reads non-static Java String fields (pure memory read).
+     * Never invokes arbitrary R8-renamed methods on GURL to avoid native CHECK/SIGABRT crashes.
+     */
     private fun extractGurl(module: XposedModule, obj: Any?): String {
         if (obj == null) return ""
         if (obj is String) return obj
         val cls = obj.javaClass
 
-        // Fast path: cached method discovered on first GURL call.
-        cachedGurlGetter.get()?.let { getter ->
-            val v = runCatching { getter.invoke(obj) as? String }.getOrNull()
+        // Fast path: cached String field discovered on first URL-bearing GURL.
+        cachedGurlField.get()?.let { field ->
+            val v = runCatching { field.get(obj) as? String }.getOrNull()
             if (v != null) return v
         }
 
-        // Log GURL's zero-arg String methods & String fields once (survives R8 renaming!).
+        val strFields = runCatching {
+            generateSequence<Class<*>>(cls) { it.superclass }
+                .takeWhile { it != Any::class.java }
+                .flatMap { it.declaredFields.asSequence() }
+                .filter { it.type == String::class.java && !Modifier.isStatic(it.modifiers) }
+                .toList()
+        }.getOrDefault(emptyList())
+
+        // Log metadata only (NEVER invoke any method).
         if (gurlFieldsLogged.compareAndSet(false, true)) {
-            val strMethods = (cls.declaredMethods.toList() + cls.methods.toList())
-                .filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" }
-                .map { it.name }
-                .distinct()
-            val strFields = cls.declaredFields
-                .filter { it.type == String::class.java }
-                .map { it.name }
-            emitMeta(module, "GURL cls=${cls.name} strM=$strMethods strF=$strFields")
+            val strMethods = runCatching {
+                cls.declaredMethods
+                    .filter {
+                        it.parameterCount == 0 &&
+                            it.returnType == String::class.java &&
+                            !Modifier.isStatic(it.modifiers) &&
+                            it.name != "toString"
+                    }
+                    .map { it.name }
+                    .distinct()
+            }.getOrDefault(emptyList())
+            emitMeta(module, "GURL cls=${cls.name} strF=${strFields.map { it.name }} strM=$strMethods")
         }
 
-        // Probe all ()->String methods returning a URL scheme; pick the LONGEST match
-        // (preferring getSpec on ties) so getOrigin() cannot shadow getSpec() after R8 shuffle.
-        val candidates = (
-            listOfNotNull(runCatching { cls.getMethod("getSpec") }.getOrNull()) +
-                cls.declaredMethods.filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" } +
-                cls.methods.filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" }
-            ).distinctBy { it.name }
-        var bestMethod: Method? = null
-        var bestMethodVal = ""
-        for (m in candidates) {
-            val v = runCatching {
-                m.isAccessible = true
-                m.invoke(obj) as? String
-            }.getOrNull().orEmpty()
-            if (isUrlLike(v) && (v.length > bestMethodVal.length || (v.length == bestMethodVal.length && m.name == "getSpec"))) {
-                bestMethod = m
-                bestMethodVal = v
-            }
-        }
-        if (bestMethod != null) {
-            if (cachedGurlGetter.compareAndSet(null, bestMethod)) {
-                emitMeta(module, "GURL_GETTER=${bestMethod.name}() len=${bestMethodVal.length}")
-            }
-            return bestMethodVal
-        }
-        // Fallback: probe declared String fields (also pick longest URL-like match).
-        var bestFieldName: String? = null
-        var bestFieldVal = ""
-        for (f in cls.declaredFields.filter { it.type == String::class.java }) {
+        var bestField: Field? = null
+        var bestVal = ""
+        for (f in strFields) {
             val v = runCatching {
                 f.isAccessible = true
                 f.get(obj) as? String
             }.getOrNull().orEmpty()
-            if (isUrlLike(v) && v.length > bestFieldVal.length) {
-                bestFieldName = f.name
-                bestFieldVal = v
+            if (isUrlLike(v) && v.length > bestVal.length) {
+                bestField = f
+                bestVal = v
             }
         }
-        if (bestFieldName != null) {
-            if (gurlSpecChecked.compareAndSet(false, true)) {
-                emitMeta(module, "GURL_FIELD=$bestFieldName len=${bestFieldVal.length}")
+        if (bestField != null) {
+            if (cachedGurlField.compareAndSet(null, bestField) && gurlSpecChecked.compareAndSet(false, true)) {
+                emitMeta(module, "GURL_FIELD=${bestField.name} len=${bestVal.length}")
             }
-            return bestFieldVal
+            return bestVal
         }
         return obj.toString()
     }
