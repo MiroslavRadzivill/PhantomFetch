@@ -73,9 +73,15 @@ object ChromeHookSpike {
     private const val LEGACY_DOWNLOAD_NS = "LEGACY_DOWNLOAD"
 
     private const val CONFIG_TTL_MS = 3_000L
+    private const val PAUSE_CONFIRM_WAIT_MS = 550L
     private const val DIALOG_TIMEOUT_MS = 20_000L
     private const val FALLBACK_CHECK_EARLY_MS = 2_200L
     private const val FALLBACK_CHECK_LATE_MS = 4_800L
+
+    private data class PendingPrompt(
+        val candidateRef: AtomicReference<ChromeInterceptPolicy.DownloadCandidate>,
+        val decidedOrShown: AtomicBoolean = AtomicBoolean(false),
+    )
 
     private data class OpenDialog(
         val guid: String,
@@ -104,6 +110,7 @@ object ChromeHookSpike {
     private val seenGuidStates = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val promptedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val completedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val pendingPrompts = ConcurrentHashMap<String, PendingPrompt>()
     private val pendingNamesByUrl = ConcurrentHashMap<String, String>()
     private val openDialogs = ConcurrentHashMap<String, OpenDialog>()
     private val mutedGuids = ConcurrentHashMap<String, Long>()
@@ -323,22 +330,38 @@ object ChromeHookSpike {
                     val bytesTot = args[6] as? Long ?: -1L
                     val isIncognito = args[7] != null
                     val state = args[8] as? Int ?: -1
+                    val isPaused = args[10] as? Boolean ?: false
                     val origStr = extractGurl(module, args[14])
                     val refStr = extractGurl(module, args[15])
                     val isTransient = args[21] as? Boolean ?: false
 
-                    val dedupKey = "$guid:$state:$isTransient"
-                    if (seenGuidStates.size > 200) seenGuidStates.clear()
+                    val dedupKey = "$guid:$state:$isPaused:$isTransient"
+                    if (seenGuidStates.size > 300) seenGuidStates.clear()
                     val firstTime = seenGuidStates.add(dedupKey)
 
-                    if (state == 1 && guid.isNotBlank()) {
-                        if (completedGuids.size > 200) completedGuids.clear()
-                        completedGuids.add(guid)
-                        dismissCompletedDialog(module, guid)
+                    if (state in 1..3 && guid.isNotBlank()) {
+                        // Cancel any waiting prompt immediately so tiny files never flash a dialog over "Downloaded".
+                        pendingPrompts.remove(guid)?.let { pending ->
+                            if (pending.decidedOrShown.compareAndSet(false, true)) {
+                                mutedGuids.remove(guid)
+                                mutedNamesByGuid.remove(guid)
+                                emit(module, "chrome skip=finished_fast st=$state mime=$mime url=${short(urlStr, 36)}")
+                            }
+                        }
+                        if (state == 1) {
+                            if (completedGuids.size > 200) completedGuids.clear()
+                            completedGuids.add(guid)
+                            dismissCompletedDialog(module, guid)
+                        }
                     }
 
-                    if (firstTime) {
-                        if (state == 0 && !isTransient && !isIncognito && bytesRec == 0L) {
+                    if (state == 0 && !isTransient && !isIncognito && guid.isNotBlank()) {
+                        if (isPaused) {
+                            // Chrome confirmed PAUSE -> show dialog immediately!
+                            pendingPrompts.remove(guid)?.let { pending ->
+                                showPendingPrompt(module, guid, pending, via = "paused")
+                            }
+                        } else if (firstTime && bytesRec == 0L) {
                             val candidate = ChromeInterceptPolicy.DownloadCandidate(
                                 guid = guid,
                                 url = urlStr,
@@ -381,6 +404,21 @@ object ChromeHookSpike {
             res
         }
 
+        // Lightweight read-only timing diagnostics for Chrome's own dialogs & publish step.
+        hookAllByName(module, splitCl, DOWNLOAD_DIALOG, "showDialog") { _, chain ->
+            emit(module, "chrome dlg=DownloadDialog")
+            chain.proceed()
+        }
+        hookAllByName(module, splitCl, DANGEROUS_DIALOG, "showDialog") { _, chain ->
+            emit(module, "chrome dlg=DangerousDialog")
+            chain.proceed()
+        }
+        hookAllByName(module, splitCl, DOWNLOAD_COLLECTION, "publishDownload") { _, chain ->
+            val res = chain.proceed()
+            emit(module, "chrome publish=${short(res?.toString().orEmpty(), 42)}")
+            res
+        }
+
         // Log presence of key anchors once into chrome_meta (no invocation).
         dumpSignatures(module, splitCl, DOWNLOAD_BROADCAST_MGR, listOf("onStartCommand"))
         dumpSignatures(module, splitCl, DOWNLOAD_MANAGER_SVC, listOf("onDownloadItemCreated"))
@@ -412,29 +450,64 @@ object ChromeHookSpike {
                     return@submit
                 }
 
-                // Pause Chrome BEFORE asking so the file doesn't race ahead while the user decides.
+                // Register pending prompt BEFORE sending PAUSE so we never miss the isPaused=true callback.
+                val pending = PendingPrompt(AtomicReference(c))
+                pendingPrompts[c.guid] = pending
                 if (c.fileName.isNotBlank()) {
                     mutedNamesByGuid[c.guid] = c.fileName
                 }
                 val pausedOk = sendChromeDownloadCommand(module, ACTION_CHROME_PAUSE, c.guid)
                 if (!pausedOk) {
+                    pendingPrompts.remove(c.guid)
+                    pending.decidedOrShown.set(true)
                     emit(module, "chrome skip=pause_failed url=${short(c.url, 44)}")
                     return@submit
                 }
-                emit(module, "chrome prompt mime=${c.mimeType} b=${c.bytesTotal} url=${short(c.url, 44)}")
 
-                act.runOnUiThread {
-                    if (act.isFinishing || act.isDestroyed || c.guid in completedGuids) {
-                        if (c.guid !in completedGuids) {
-                            sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
-                        }
-                        return@runOnUiThread
+                // Fallback timer in case Chrome pauses without re-emitting createDownloadInfo(isPaused=true).
+                scheduler.schedule({
+                    if (pendingPrompts.remove(c.guid) != null) {
+                        showPendingPrompt(module, c.guid, pending, via = "timer")
                     }
-                    showInterceptDialog(module, act, c)
-                }
+                }, PAUSE_CONFIRM_WAIT_MS, TimeUnit.MILLISECONDS)
             } catch (t: Throwable) {
                 module.log(Log.WARN, TAG, "handleFreshDownload err: ${t.message}")
             }
+        }
+    }
+
+    private fun showPendingPrompt(
+        module: XposedModule,
+        guid: String,
+        pending: PendingPrompt,
+        via: String,
+    ) {
+        if (!pending.decidedOrShown.compareAndSet(false, true)) return
+        val c = pending.candidateRef.get()
+        if (guid in completedGuids) {
+            mutedGuids.remove(guid)
+            mutedNamesByGuid.remove(guid)
+            emit(module, "chrome skip=completed_before_show via=$via")
+            return
+        }
+        val act = activeActivityRef.get()?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, guid)
+            emit(module, "chrome skip=no_activity_at_show via=$via")
+            return
+        }
+        emit(module, "chrome prompt via=$via mime=${c.mimeType} b=${c.bytesTotal} url=${short(c.url, 40)}")
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed || guid in completedGuids) {
+                if (guid !in completedGuids) {
+                    sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, guid)
+                } else {
+                    mutedGuids.remove(guid)
+                    mutedNamesByGuid.remove(guid)
+                }
+                return@runOnUiThread
+            }
+            showInterceptDialog(module, act, pending.candidateRef.get())
         }
     }
 
@@ -538,6 +611,7 @@ object ChromeHookSpike {
                 }
             }
             .create()
+        dialog.setCanceledOnTouchOutside(false)
 
         dialog.setOnDismissListener {
             openDialogs.remove(c.guid)
@@ -593,6 +667,13 @@ object ChromeHookSpike {
     }
 
     private fun updateOpenDialogFileName(matchUrl: String, newName: String) {
+        pendingPrompts.forEach { (guid, pending) ->
+            val cur = pending.candidateRef.get()
+            if (cur.url == matchUrl || cur.originalUrl == matchUrl) {
+                pending.candidateRef.set(cur.copy(fileName = newName))
+                mutedNamesByGuid[guid] = newName
+            }
+        }
         if (openDialogs.isEmpty()) return
         openDialogs.values.forEach { entry ->
             if (entry.url == matchUrl || entry.originalUrl == matchUrl) {
