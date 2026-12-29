@@ -39,6 +39,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadService : Service() {
 
@@ -48,6 +49,7 @@ class DownloadService : Service() {
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val canceledIds = ConcurrentHashMap.newKeySet<String>()
     private val lastNotifMs = ConcurrentHashMap<String, Long>()
+    private val pendingOps = AtomicInteger(0)
     @Volatile private var fgOwnerTaskId: String? = null
 
     private lateinit var app: PhantomFetchApp
@@ -126,37 +128,46 @@ class DownloadService : Service() {
                 cancelFlags[taskId]?.set(true)
                 activeJobs[taskId]?.cancel()
                 if (fgOwnerTaskId == taskId) fgOwnerTaskId = null
-                notifManager.cancel(taskId.hashCode())
+                pendingOps.incrementAndGet()
                 scope.launch {
-                    val pausedTask = queueMutex.withLock {
-                        app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
-                        Aria2Engine.pause(this@DownloadService, taskId)
-                        YtDlpEngine.cancel(taskId)
-                        app.db.downloadDao().getById(taskId)
+                    try {
+                        queueMutex.withLock {
+                            val current = app.db.downloadDao().getById(taskId)
+                            app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
+                            if (current != null && current.id !in canceledIds) {
+                                notifyPaused(current)
+                            }
+                            Aria2Engine.pause(this@DownloadService, taskId)
+                            YtDlpEngine.cancel(taskId)
+                        }
+                    } finally {
+                        pendingOps.decrementAndGet()
+                        scheduleQueue()
                     }
-                    if (pausedTask != null && pausedTask.id !in canceledIds) {
-                        notifyPaused(pausedTask)
-                    }
-                    scheduleQueue()
                 }
             }
             ACTION_RESUME_TASK, ACTION_FORCE_START -> if (taskId != null) {
                 canceledIds.remove(taskId)
-                notifManager.cancel(taskId.hashCode())
+                notifManager.cancel(taskNotifId(taskId))
                 val force = action == ACTION_FORCE_START
                 if (activeJobs.isEmpty()) {
                     startForegroundCompat("Подготовка загрузки...")
                 }
+                pendingOps.incrementAndGet()
                 scope.launch {
-                    val task = app.db.downloadDao().getById(taskId) ?: return@launch
-                    app.db.downloadDao().upsert(
-                        task.copy(
-                            status = DownloadStatus.QUEUED,
-                            forceOverridePolicy = force || task.forceOverridePolicy,
-                            errorMessage = null,
-                        ),
-                    )
-                    scheduleQueue()
+                    try {
+                        val task = app.db.downloadDao().getById(taskId) ?: return@launch
+                        app.db.downloadDao().upsert(
+                            task.copy(
+                                status = DownloadStatus.QUEUED,
+                                forceOverridePolicy = force || task.forceOverridePolicy,
+                                errorMessage = null,
+                            ),
+                        )
+                    } finally {
+                        pendingOps.decrementAndGet()
+                        scheduleQueue()
+                    }
                 }
             }
             ACTION_CANCEL_TASK -> if (taskId != null) {
@@ -164,23 +175,28 @@ class DownloadService : Service() {
                 cancelFlags[taskId]?.set(true)
                 activeJobs[taskId]?.cancel()
                 if (fgOwnerTaskId == taskId) fgOwnerTaskId = null
-                notifManager.cancel(taskId.hashCode())
+                notifManager.cancel(taskNotifId(taskId))
+                pendingOps.incrementAndGet()
                 scope.launch {
-                    queueMutex.withLock {
-                        val task = app.db.downloadDao().getById(taskId)
-                        app.db.downloadDao().deleteById(taskId)
-                        Aria2Engine.remove(this@DownloadService, taskId)
-                        YtDlpEngine.cancel(taskId)
-                        if (task != null) {
-                            File(task.partPath).parentFile?.deleteRecursively()
+                    try {
+                        queueMutex.withLock {
+                            val task = app.db.downloadDao().getById(taskId)
+                            app.db.downloadDao().deleteById(taskId)
+                            Aria2Engine.remove(this@DownloadService, taskId)
+                            YtDlpEngine.cancel(taskId)
+                            if (task != null) {
+                                File(task.partPath).parentFile?.deleteRecursively()
+                            }
+                            activeJobs.remove(taskId)
+                            cancelFlags.remove(taskId)
+                            lastNotifMs.remove(taskId)
+                            notifManager.cancel(taskNotifId(taskId))
                         }
-                        activeJobs.remove(taskId)
-                        cancelFlags.remove(taskId)
-                        lastNotifMs.remove(taskId)
-                        notifManager.cancel(taskId.hashCode())
+                    } finally {
+                        canceledIds.remove(taskId)
+                        pendingOps.decrementAndGet()
+                        scheduleQueue()
                     }
-                    canceledIds.remove(taskId)
-                    scheduleQueue()
                 }
             }
             ACTION_PAUSE_INTERCEPT_10M -> {
@@ -556,6 +572,9 @@ class DownloadService : Service() {
         notifManager.notify(resolveProgressNotifId(id), notif)
     }
 
+    private fun taskNotifId(taskId: String): Int =
+        taskId.hashCode().let { if (it == FG_NOTIF_ID) it + 1 else it }
+
     private fun notifyWaiting(task: DownloadTaskEntity) {
         val forcePi = actionPendingIntent(task.id, ACTION_FORCE_START, 4)
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
@@ -566,7 +585,7 @@ class DownloadService : Service() {
             .setSilent(true)
             .addAction(0, "Скачать сейчас", forcePi)
             .build()
-        notifManager.notify(task.id.hashCode(), notif)
+        notifManager.notify(taskNotifId(task.id), notif)
     }
 
     private fun notifyPaused(task: DownloadTaskEntity) {
@@ -587,7 +606,7 @@ class DownloadService : Service() {
             .addAction(0, "Продолжить", resumePi)
             .addAction(0, "Отмена", cancelPi)
             .build()
-        notifManager.notify(task.id.hashCode(), notif)
+        notifManager.notify(taskNotifId(task.id), notif)
     }
 
     private fun notifyCompleted(id: String, name: String) {
@@ -598,7 +617,7 @@ class DownloadService : Service() {
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
             .build()
-        notifManager.notify(id.hashCode(), notif)
+        notifManager.notify(taskNotifId(id), notif)
     }
 
     private fun actionPendingIntent(taskId: String, action: String, salt: Int): PendingIntent {
@@ -638,7 +657,7 @@ class DownloadService : Service() {
     }
 
     private fun stopForegroundIfIdle() {
-        if (activeJobs.isEmpty()) {
+        if (activeJobs.isEmpty() && pendingOps.get() <= 0) {
             fgOwnerTaskId = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
