@@ -16,6 +16,7 @@ import com.neuromaniac.phantomfetch.data.DownloadStatus
 import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
 import com.neuromaniac.phantomfetch.data.FilenameSanitizer
 import com.neuromaniac.phantomfetch.engine.AdaptiveDownloader
+import com.neuromaniac.phantomfetch.engine.Aria2Engine
 import com.neuromaniac.phantomfetch.engine.FileHostResolver
 import com.neuromaniac.phantomfetch.engine.HlsDownloader
 import com.neuromaniac.phantomfetch.engine.LinkExpiredException
@@ -61,6 +62,14 @@ class DownloadService : Service() {
             .build()
         downloader = AdaptiveDownloader(httpClient, app.db.downloadDao(), app.db.chunkDao(), app.prefs)
         createChannels()
+        // Recover any task left in RUNNING after process kill / reboot.
+        scope.launch {
+            if (Aria2Engine.isAvailable) {
+                Aria2Engine.ensureReady(this@DownloadService, app.prefs.current().maxThreadsPerFile)
+            }
+            val stuck = app.db.downloadDao().getByStatus(DownloadStatus.RUNNING)
+            stuck.forEach { app.db.downloadDao().updateStatus(it.id, DownloadStatus.QUEUED) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -86,6 +95,7 @@ class DownloadService : Service() {
                         val task = app.db.downloadDao().getById(id) ?: return@forEach
                         if (!task.forceOverridePolicy) {
                             cancelFlags[id]?.set(true)
+                            Aria2Engine.pause(this@DownloadService, id)
                             activeJobs[id]?.cancel()
                             app.db.downloadDao().updateStatus(id, DownloadStatus.WAITING_NETWORK)
                             notifyWaiting(task)
@@ -96,6 +106,7 @@ class DownloadService : Service() {
             }
             ACTION_PAUSE_TASK -> if (taskId != null) {
                 cancelFlags[taskId]?.set(true)
+                Aria2Engine.pause(this, taskId)
                 YtDlpEngine.cancel(taskId)
                 activeJobs[taskId]?.cancel()
                 scope.launch {
@@ -120,6 +131,7 @@ class DownloadService : Service() {
             }
             ACTION_CANCEL_TASK -> if (taskId != null) {
                 cancelFlags[taskId]?.set(true)
+                Aria2Engine.remove(this, taskId)
                 YtDlpEngine.cancel(taskId)
                 activeJobs[taskId]?.cancel()
                 scope.launch {
@@ -266,7 +278,22 @@ class DownloadService : Service() {
                 }
             }
 
-            val finalFile = if (task.useYtDlp && YtDlpEngine.isAvailable) {
+            val aria2OutDir = File(File(task.partPath).parentFile, "aria2").apply { mkdirs() }
+            val completedFiles: List<File> = if (Aria2Engine.isAvailable && Aria2Engine.supportsUrl(task.url)) {
+                Aria2Engine.download(
+                    context = this,
+                    task = task,
+                    headers = downloader.parseHeaders(task.headersJson),
+                    outputDir = aria2OutDir,
+                    maxThreads = app.prefs.current().maxThreadsPerFile,
+                    cancelled = cancelled,
+                    onProgress = { downloaded, total, speed, hint ->
+                        app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                        val label = if (hint != null) "${task.fileName} ($hint)" else task.fileName
+                        notifyProgress(task.id, label, downloaded, total, speed)
+                    },
+                )
+            } else if (task.useYtDlp && YtDlpEngine.isAvailable) {
                 val outDir = File(File(task.partPath).parentFile, "ytdlp").apply { mkdirs() }
                 val res = YtDlpEngine.download(
                     context = this,
@@ -284,64 +311,92 @@ class DownloadService : Service() {
                 val produced = res.getOrThrow()
                 task = task.copy(fileName = produced.name, mimeType = "video/mp4", totalBytes = produced.length(), downloadedBytes = produced.length())
                 app.db.downloadDao().upsert(task)
-                produced
+                listOf(produced)
             } else if (task.isHls || HlsDownloader.isHlsUrl(task.url)) {
                 val segDir = File(File(task.partPath).parentFile, "hls_segs")
                 val outTs = File(File(task.partPath).parentFile, "${task.fileName}.ts")
-                HlsDownloader.download(
-                    playlistUrl = task.url,
-                    headers = downloader.parseHeaders(task.headersJson),
-                    outputDir = segDir,
-                    outputFile = outTs,
-                    client = httpClient,
-                    cancelled = cancelled,
-                    onProgress = { bytes, done, total ->
-                        val syntheticTotal = if (done > 0) (bytes * total) / done else -1L
-                        scope.launch { app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, 0L) }
-                        notifyProgress(task.id, task.fileName, bytes, syntheticTotal, 0L)
-                    },
+                listOf(
+                    HlsDownloader.download(
+                        playlistUrl = task.url,
+                        headers = downloader.parseHeaders(task.headersJson),
+                        outputDir = segDir,
+                        outputFile = outTs,
+                        client = httpClient,
+                        cancelled = cancelled,
+                        onProgress = { bytes, done, total ->
+                            val syntheticTotal = if (done > 0) (bytes * total) / done else -1L
+                            scope.launch { app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, 0L) }
+                            notifyProgress(task.id, task.fileName, bytes, syntheticTotal, 0L)
+                        },
+                    ),
                 )
             } else {
-                try {
-                    downloader.download(task, cancelled) { downloaded, total, speed ->
-                        app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
-                        notifyProgress(task.id, task.fileName, downloaded, total, speed)
-                    }
-                } catch (expired: LinkExpiredException) {
-                    if (VideoExtractor.isSupportedUrl(task.originalUrl)) {
-                        val reextracted = VideoExtractor.extract(task.originalUrl, httpClient)
-                        val replacement = reextracted?.streams?.firstOrNull()
-                        if (replacement != null) {
-                            task = task.copy(url = replacement.url)
-                            app.db.downloadDao().upsert(task)
-                            downloader.download(task, cancelled) { downloaded, total, speed ->
-                                app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
-                                notifyProgress(task.id, task.fileName, downloaded, total, speed)
+                listOf(
+                    try {
+                        downloader.download(task, cancelled) { downloaded, total, speed ->
+                            app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                            notifyProgress(task.id, task.fileName, downloaded, total, speed)
+                        }
+                    } catch (expired: LinkExpiredException) {
+                        if (VideoExtractor.isSupportedUrl(task.originalUrl)) {
+                            val reextracted = VideoExtractor.extract(task.originalUrl, httpClient)
+                            val replacement = reextracted?.streams?.firstOrNull()
+                            if (replacement != null) {
+                                task = task.copy(url = replacement.url)
+                                app.db.downloadDao().upsert(task)
+                                downloader.download(task, cancelled) { downloaded, total, speed ->
+                                    app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                                    notifyProgress(task.id, task.fileName, downloaded, total, speed)
+                                }
+                            } else {
+                                throw expired
                             }
                         } else {
                             throw expired
                         }
-                    } else {
-                        throw expired
-                    }
-                }
+                    },
+                )
             }
 
             val current = app.db.downloadDao().getById(task.id) ?: task
-            val sanitizedName = FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType)
-            val publishedUri = MediaPublisher.publish(
-                context = this,
-                sourceFile = finalFile,
-                fileName = sanitizedName,
-                mimeType = current.mimeType,
-                subDir = current.subDir,
-            )
+            val primaryFile = completedFiles.first()
+            val sanitizedName = if (completedFiles.size == 1 && Aria2Engine.isAvailable) {
+                primaryFile.name.ifBlank { FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType) }
+            } else {
+                FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType)
+            }
+            var publishedUri: android.net.Uri? = null
+            if (completedFiles.size == 1) {
+                publishedUri = MediaPublisher.publish(
+                    context = this,
+                    sourceFile = primaryFile,
+                    fileName = sanitizedName,
+                    mimeType = current.mimeType,
+                    subDir = current.subDir,
+                )
+            } else {
+                val baseDir = FilenameSanitizer.sanitize(current.fileName, current.url, null).substringBeforeLast('.')
+                    .ifBlank { "Torrent_${current.id.take(6)}" }
+                completedFiles.forEach { file ->
+                    val uri = MediaPublisher.publish(
+                        context = this,
+                        sourceFile = file,
+                        fileName = file.name,
+                        mimeType = null,
+                        subDir = "Torrents/$baseDir",
+                    )
+                    if (publishedUri == null) publishedUri = uri
+                }
+            }
+            val totalFinalBytes = completedFiles.sumOf { it.length() }
             // Clean staging dir after successful MediaStore publication.
-            finalFile.parentFile?.deleteRecursively()
+            File(task.partPath).parentFile?.deleteRecursively()
             app.db.downloadDao().upsert(
                 current.copy(
-                    fileName = sanitizedName,
-                    publishedUri = publishedUri.toString(),
+                    fileName = if (completedFiles.size > 1) "$sanitizedName (${completedFiles.size} файлов)" else sanitizedName,
+                    publishedUri = publishedUri?.toString(),
+                    totalBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.totalBytes,
+                    downloadedBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.downloadedBytes,
                     headersJson = "{}",
                     status = DownloadStatus.COMPLETED,
                     speedBps = 0L,
@@ -524,6 +579,7 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
+        Aria2Engine.saveSession(this)
         scope.cancel()
         super.onDestroy()
     }

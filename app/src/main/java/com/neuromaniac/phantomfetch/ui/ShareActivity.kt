@@ -37,6 +37,7 @@ import com.neuromaniac.phantomfetch.PhantomFetchApp
 import com.neuromaniac.phantomfetch.data.DownloadStatus
 import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
 import com.neuromaniac.phantomfetch.data.FilenameSanitizer
+import com.neuromaniac.phantomfetch.engine.Aria2Engine
 import com.neuromaniac.phantomfetch.engine.ExtractedMedia
 import com.neuromaniac.phantomfetch.engine.HlsDownloader
 import com.neuromaniac.phantomfetch.engine.MediaStreamOption
@@ -57,18 +58,46 @@ import java.util.UUID
 
 /**
  * Translucent share/view handler:
- * - Direct files/HLS: immediately enqueues with zero UI clicks.
- * - Video platforms (TikTok/X/VK/Rutube/Likee): if autoDownloadBest is ON, starts the best
- *   clean video stream right away (1-tap!) instead of forcing another picker screen.
- * - High-contrast dark sheet scrim so text is always crisp over bright videos.
- * - Never saves raw HTML page junk when a platform extraction fails.
+ * - Direct files/HLS/magnet/.torrent/sftp/ed2k: immediately enqueues with zero UI clicks.
+ * - Video platforms (TikTok/X/VK/Rutube/Likee): only used when available.
  */
 class ShareActivity : ComponentActivity() {
 
-    private val urlRegex = Regex("""https?://[^\s"'<>]+""")
+    private val urlRegex = Regex("""(?:https?|sftp)://[^\s"'<>]+|magnet:\?[^\s"'<>]+|ed2k://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val app = applicationContext as PhantomFetchApp
+
+        // Handle local/content .torrent files.
+        val dataUri = intent?.data
+        if (intent?.action == Intent.ACTION_VIEW && dataUri != null &&
+            (dataUri.scheme == "content" || dataUri.scheme == "file")
+        ) {
+            if (!Aria2Engine.isAvailable) {
+                Toast.makeText(this, "Для .torrent нужна сборка PhantomFetch aria2", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
+            val torrentDir = File(filesDir, "torrents").apply { mkdirs() }
+            val localFile = File(torrentDir, "${UUID.randomUUID()}.torrent")
+            val copied = runCatching {
+                contentResolver.openInputStream(dataUri)?.use { inp ->
+                    localFile.outputStream().use { out -> inp.copyTo(out) }
+                } != null && localFile.length() > 0L
+            }.getOrDefault(false)
+            if (copied) {
+                val displayName = dataUri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "torrent.torrent" } ?: "torrent.torrent"
+                enqueueDirect(app, "file://${localFile.absolutePath}", displayName, "application/x-bittorrent", emptyMap(), false)
+                Toast.makeText(this, "Торрент добавлен в очередь", Toast.LENGTH_SHORT).show()
+            } else {
+                localFile.delete()
+                Toast.makeText(this, "Не удалось прочитать .torrent файл", Toast.LENGTH_SHORT).show()
+            }
+            finish()
+            return
+        }
+
         val rawText = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             Intent.ACTION_VIEW -> intent.dataString.orEmpty()
@@ -81,7 +110,18 @@ class ShareActivity : ComponentActivity() {
             return
         }
 
-        val app = applicationContext as PhantomFetchApp
+        if (Aria2Engine.isTorrentOrSpecial(url)) {
+            if (!Aria2Engine.isAvailable && !url.lowercase().startsWith("http")) {
+                Toast.makeText(this, "Для magnet/sftp/ed2k нужна сборка PhantomFetch aria2", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
+            enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))
+            Toast.makeText(this, "PhantomFetch: добавлено в очередь", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
         val needsYtDlp = VideoExtractor.isYtDlpPlatformUrl(url)
         if (!VideoExtractor.isSupportedUrl(url) && !needsYtDlp) {
             enqueueDirect(app, url, null, null, emptyMap(), HlsDownloader.isHlsUrl(url))

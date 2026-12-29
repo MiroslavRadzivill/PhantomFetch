@@ -23,8 +23,8 @@ android {
         applicationId = "com.neuromaniac.phantomfetch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = 2
+        versionName = "2.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -45,14 +45,32 @@ android {
         create("lite") {
             dimension = "engine"
             buildConfigField("boolean", "HAS_YTDLP", "false")
+            buildConfigField("boolean", "HAS_ARIA2", "false")
         }
         create("full") {
             dimension = "engine"
             buildConfigField("boolean", "HAS_YTDLP", "true")
+            buildConfigField("boolean", "HAS_ARIA2", "false")
             ndk {
                 abiFilters += listOf("arm64-v8a")
             }
         }
+        create("aria2") {
+            dimension = "engine"
+            buildConfigField("boolean", "HAS_YTDLP", "false")
+            buildConfigField("boolean", "HAS_ARIA2", "true")
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
+
+    providers.gradleProperty("aria2JniLibs").orNull?.let { dirPath ->
+        val libs = file(dirPath)
+        check(libs.resolve("arm64-v8a/libphantom_aria2.so").isFile) {
+            "Missing built aria2-next JNI library: $libs/arm64-v8a/libphantom_aria2.so"
+        }
+        sourceSets.getByName("aria2").jniLibs.srcDir(libs)
     }
 
     buildTypes {

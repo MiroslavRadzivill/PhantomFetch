@@ -160,8 +160,10 @@ class MainActivity : ComponentActivity() {
 
     private fun enqueueUrl(app: PhantomFetchApp, rawUrl: String) {
         val url = rawUrl.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            Toast.makeText(this, "Вставь http/https ссылку", Toast.LENGTH_SHORT).show()
+        val lower = url.lowercase()
+        val isSpecial = lower.startsWith("magnet:") || lower.startsWith("ed2k://") || lower.startsWith("sftp://")
+        if (!lower.startsWith("http://") && !lower.startsWith("https://") && !isSpecial) {
+            Toast.makeText(this, "Вставь http/https/magnet/sftp/ed2k ссылку", Toast.LENGTH_SHORT).show()
             return
         }
         lifecycleScope.launch {
@@ -170,7 +172,7 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, "Уже в очереди: ${existing.fileName}", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            if (VideoExtractor.isSupportedUrl(url) || VideoExtractor.isYtDlpPlatformUrl(url)) {
+            if (!isSpecial && (VideoExtractor.isSupportedUrl(url) || VideoExtractor.isYtDlpPlatformUrl(url))) {
                 startActivity(
                     Intent(this@MainActivity, ShareActivity::class.java).apply {
                         action = Intent.ACTION_SEND
@@ -1046,7 +1048,10 @@ private fun AddUrlDialog(context: Context, onDismiss: () -> Unit, onSubmit: (Str
     val clipText = remember {
         runCatching { cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty() }.getOrDefault("")
     }
-    var url by remember { mutableStateOf(if (clipText.startsWith("http")) clipText else "") }
+    val clipLower = clipText.lowercase()
+    val clipSupported = clipLower.startsWith("http") || clipLower.startsWith("magnet:") ||
+        clipLower.startsWith("ed2k://") || clipLower.startsWith("sftp://")
+    var url by remember { mutableStateOf(if (clipSupported) clipText else "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Добавить ссылку") },
@@ -1054,7 +1059,7 @@ private fun AddUrlDialog(context: Context, onDismiss: () -> Unit, onSubmit: (Str
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                placeholder = { Text("https://...") },
+                placeholder = { Text("https://, magnet:?, sftp://, ed2k://") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

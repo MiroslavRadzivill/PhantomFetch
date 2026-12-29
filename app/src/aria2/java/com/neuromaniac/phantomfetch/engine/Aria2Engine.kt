@@ -1,0 +1,316 @@
+package com.neuromaniac.phantomfetch.engine
+
+import android.content.Context
+import android.util.Base64
+import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class RestoredAria2Task(
+    val gid: String,
+    val name: String,
+    val status: String,
+    val totalBytes: Long,
+    val completedBytes: Long,
+    val speedBps: Long,
+    val dir: String,
+    val errorMessage: String?,
+)
+
+/**
+ * Full aria2-next 3.1.3 engine for HTTP(S), BitTorrent, magnet, HLS, DASH, SFTP, eD2k, Metalink 4.
+ * Supports dynamic splitting, resume, retry, integrity checking, and persistent session recovery.
+ */
+object Aria2Engine {
+    const val isAvailable: Boolean = true
+    private const val PREFS_GIDS = "aria2_gid_map"
+    private const val POLL_MS = 600L
+
+    fun version(context: Context): String? = Aria2Native.version(context)
+
+    fun isTorrentOrSpecial(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.startsWith("magnet:") ||
+            lower.startsWith("ed2k://") ||
+            lower.startsWith("sftp://") ||
+            lower.endsWith(".torrent") ||
+            lower.contains(".torrent?") ||
+            lower.endsWith(".metalink") ||
+            lower.endsWith(".meta4") ||
+            lower.contains(".mpd") ||
+            lower.contains(".m3u8")
+    }
+
+    fun supportsUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.startsWith("http://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("file://") ||
+            lower.startsWith("/") ||
+            isTorrentOrSpecial(url)
+    }
+
+    fun ensureReady(context: Context, maxThreads: Int = 16): Boolean {
+        val ok = Aria2Native.ensureReady(context, maxThreads)
+        if (ok) Aria2Native.updateGlobalThreads(maxThreads)
+        return ok
+    }
+
+    private fun gidPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_GIDS, Context.MODE_PRIVATE)
+
+    private fun getGid(context: Context, taskId: String): String? =
+        gidPrefs(context).getString(taskId, null)
+
+    private fun setGid(context: Context, taskId: String, gid: String) {
+        gidPrefs(context).edit().putString(taskId, gid).apply()
+    }
+
+    private fun clearGid(context: Context, taskId: String) {
+        gidPrefs(context).edit().remove(taskId).apply()
+    }
+
+    suspend fun download(
+        context: Context,
+        task: DownloadTaskEntity,
+        headers: Map<String, String>,
+        outputDir: File,
+        maxThreads: Int,
+        cancelled: AtomicBoolean,
+        onProgress: suspend (downloaded: Long, total: Long, speedBps: Long, statusHint: String?) -> Unit,
+    ): List<File> {
+        check(ensureReady(context, maxThreads)) { "Не удалось инициализировать aria2-next" }
+        outputDir.mkdirs()
+
+        var gid = getGid(context, task.id)
+        if (gid != null) {
+            val existing = runCatching { tellStatus(gid) }.getOrNull()
+            if (existing == null) {
+                gid = null
+            } else {
+                when (existing.optString("status")) {
+                    "paused" -> runCatching { Aria2Native.call("aria2.unpause", JSONArray().put(gid)) }
+                    "error" -> runCatching { Aria2Native.call("phantom.retryDownload", JSONArray().put(gid)) }
+                    "complete" -> {
+                        val files = extractCompletedFiles(existing, outputDir)
+                        if (files.isNotEmpty()) {
+                            clearGid(context, task.id)
+                            return files
+                        }
+                        gid = null
+                    }
+                }
+            }
+        }
+
+        if (gid == null) {
+            gid = enqueueNew(task, headers, outputDir, maxThreads)
+            setGid(context, task.id, gid)
+            saveSession(context)
+        }
+
+        var currentGid: String = gid
+        while (true) {
+            if (cancelled.get()) {
+                runCatching { Aria2Native.call("aria2.pause", JSONArray().put(currentGid)) }
+                saveSession(context)
+                throw CancellationException("Paused by user")
+            }
+
+            val st = tellStatus(currentGid)
+            val status = st.optString("status")
+
+            // Follow magnet metadata -> torrent task or metalink manifest -> child task.
+            val followed = st.optJSONArray("followedBy")
+            if (followed != null && followed.length() > 0 && status == "complete") {
+                val nextGid = followed.getString(0)
+                if (nextGid.isNotBlank() && nextGid != currentGid) {
+                    currentGid = nextGid
+                    setGid(context, task.id, currentGid)
+                    saveSession(context)
+                    delay(200L)
+                    continue
+                }
+            }
+
+            val total = st.optString("totalLength", "0").toLongOrNull() ?: 0L
+            val completed = st.optString("completedLength", "0").toLongOrNull() ?: 0L
+            val speed = st.optString("downloadSpeed", "0").toLongOrNull() ?: 0L
+            val connections = st.optString("connections", "0").toIntOrNull() ?: 0
+            val seeders = st.optString("numSeeders", "0").toIntOrNull() ?: 0
+            val hint = buildString {
+                if (connections > 0) append("${connections}п")
+                if (seeders > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("сиды: $seeders")
+                }
+            }.ifBlank { null }
+
+            onProgress(completed, if (total > 0L) total else -1L, speed, hint)
+
+            when (status) {
+                "complete" -> {
+                    saveSession(context)
+                    clearGid(context, task.id)
+                    val files = extractCompletedFiles(st, outputDir)
+                    if (files.isEmpty()) {
+                        throw IllegalStateException("aria2-next завершил задачу, но готовый файл не найден")
+                    }
+                    return files
+                }
+                "error" -> {
+                    val msg = st.optString("errorMessage").ifBlank {
+                        "aria2-next error code ${st.optString("errorCode", "?")}"
+                    }
+                    saveSession(context)
+                    throw IllegalStateException(msg)
+                }
+                "removed" -> {
+                    clearGid(context, task.id)
+                    saveSession(context)
+                    throw CancellationException("Removed")
+                }
+                "paused" -> {
+                    saveSession(context)
+                    throw CancellationException("Paused")
+                }
+            }
+            delay(POLL_MS)
+        }
+    }
+
+    private fun enqueueNew(
+        task: DownloadTaskEntity,
+        headers: Map<String, String>,
+        outputDir: File,
+        maxThreads: Int,
+    ): String {
+        val t = maxThreads.coerceIn(1, 32).toString()
+        val opts = JSONObject()
+            .put("dir", outputDir.absolutePath)
+            .put("continue", "true")
+            .put("dynamic-split", "true")
+            .put("max-connection-per-server", t)
+            .put("split", t)
+            .put("min-split-size", "512K")
+            .put("auto-file-renaming", "true")
+            .put("seed-time", "0")
+
+        val url = task.url.trim()
+        val localTorrent = resolveLocalTorrent(url)
+        if (localTorrent != null && localTorrent.isFile) {
+            val b64 = Base64.encodeToString(localTorrent.readBytes(), Base64.NO_WRAP)
+            return Aria2Native.call(
+                "aria2.addTorrent",
+                JSONArray().put(b64).put(JSONArray()).put(opts),
+            ) as String
+        }
+
+        if (!isTorrentOrSpecial(url) && task.fileName.isNotBlank()) {
+            opts.put("out", task.fileName)
+        }
+        if (headers.isNotEmpty()) {
+            val hdrArr = JSONArray()
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    hdrArr.put("$k: $v")
+                }
+            }
+            if (hdrArr.length() > 0) opts.put("header", hdrArr)
+        }
+        return Aria2Native.call(
+            "aria2.addUri",
+            JSONArray().put(JSONArray().put(url)).put(opts),
+        ) as String
+    }
+
+    private fun resolveLocalTorrent(url: String): File? = when {
+        url.startsWith("file://") -> File(url.removePrefix("file://"))
+        url.startsWith("/") -> File(url)
+        else -> null
+    }
+
+    private fun tellStatus(gid: String): JSONObject =
+        Aria2Native.call("aria2.tellStatus", JSONArray().put(gid)) as JSONObject
+
+    private fun extractCompletedFiles(status: JSONObject, fallbackDir: File): List<File> {
+        val out = mutableListOf<File>()
+        val filesArr = status.optJSONArray("files")
+        if (filesArr != null) {
+            for (i in 0 until filesArr.length()) {
+                val f = filesArr.optJSONObject(i) ?: continue
+                val selected = f.optString("selected", "true") != "false"
+                val p = f.optString("path")
+                if (selected && p.isNotBlank()) {
+                    val file = File(p)
+                    if (file.isFile && file.length() > 0L) out += file
+                }
+            }
+        }
+        if (out.isEmpty() && fallbackDir.isDirectory) {
+            fallbackDir.walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".aria2") && !it.name.endsWith(".torrent") && it.length() > 0L }
+                .forEach { out += it }
+        }
+        return out
+    }
+
+    fun pause(context: Context, taskId: String) {
+        val gid = getGid(context, taskId) ?: return
+        runCatching {
+            Aria2Native.call("aria2.pause", JSONArray().put(gid))
+            saveSession(context)
+        }
+    }
+
+    fun remove(context: Context, taskId: String) {
+        val gid = getGid(context, taskId)
+        clearGid(context, taskId)
+        if (gid != null) {
+            runCatching {
+                Aria2Native.call("aria2.forceRemove", JSONArray().put(gid))
+                saveSession(context)
+            }
+        }
+    }
+
+    fun saveSession(context: Context) {
+        runCatching { Aria2Native.call("aria2.saveSession") }
+    }
+
+    fun restorePendingTasks(context: Context): List<RestoredAria2Task> {
+        if (!ensureReady(context)) return emptyList()
+        val result = mutableListOf<RestoredAria2Task>()
+        val methods = listOf(
+            "aria2.tellActive" to JSONArray(),
+            "aria2.tellWaiting" to JSONArray().put(0).put(100),
+            "aria2.tellStopped" to JSONArray().put(0).put(100),
+        )
+        for ((m, p) in methods) {
+            val arr = runCatching { Aria2Native.call(m, p) as JSONArray }.getOrNull() ?: continue
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val gid = obj.optString("gid")
+                if (gid.isBlank()) continue
+                val btName = obj.optJSONObject("bittorrent")?.optJSONObject("info")?.optString("name").orEmpty()
+                val firstPath = obj.optJSONArray("files")?.optJSONObject(0)?.optString("path").orEmpty()
+                val name = btName.ifBlank { File(firstPath).name }.ifBlank { "task-$gid" }
+                result += RestoredAria2Task(
+                    gid = gid,
+                    name = name,
+                    status = obj.optString("status"),
+                    totalBytes = obj.optString("totalLength", "0").toLongOrNull() ?: 0L,
+                    completedBytes = obj.optString("completedLength", "0").toLongOrNull() ?: 0L,
+                    speedBps = obj.optString("downloadSpeed", "0").toLongOrNull() ?: 0L,
+                    dir = obj.optString("dir"),
+                    errorMessage = obj.optString("errorMessage").ifBlank { null },
+                )
+            }
+        }
+        return result
+    }
+}
