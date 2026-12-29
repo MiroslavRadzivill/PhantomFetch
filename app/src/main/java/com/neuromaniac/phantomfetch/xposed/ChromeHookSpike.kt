@@ -135,7 +135,7 @@ object ChromeHookSpike {
             @Suppress("DEPRECATION")
             (pkgInfo?.versionCode ?: -1).toLong()
         }
-        emit(module, "chrome ATTACH v$verName ($verCode) via $source")
+        emitMeta(module, "ATTACH v$verName ($verCode) via $source", append = false)
 
         // Log anchor signatures (read-only reflection).
         dumpSignatures(module, splitCl, DOWNLOAD_INFO, listOf("createDownloadInfo"))
@@ -181,7 +181,7 @@ object ChromeHookSpike {
                             val ck = CookieManager.getInstance().getCookie(urlStr)
                             if (ck == null) "null" else "len=${ck.length}"
                         }.getOrElse { "err:${it.javaClass.simpleName}" }
-                        emit(module, "chrome CookieManager=$cRes")
+                        emitMeta(module, "CookieManager=$cRes")
                     }
                 } else {
                     emit(module, "chrome DI unexpected argc=${args.size} sig=${sig(method)}")
@@ -255,6 +255,9 @@ object ChromeHookSpike {
         }
     }
 
+    private val cachedGurlGetter = AtomicReference<Method?>(null)
+    private val gurlFieldsLogged = AtomicBoolean(false)
+
     private fun dumpSignatures(
         module: XposedModule,
         cl: ClassLoader,
@@ -263,17 +266,17 @@ object ChromeHookSpike {
     ) {
         val cls = runCatching { cl.loadClass(className) }.getOrNull()
         if (cls == null) {
-            emit(module, "chrome MISS ${className.substringAfterLast('.')}")
+            emitMeta(module, "MISS ${className.substringAfterLast('.')}")
             return
         }
         val shortCls = className.substringAfterLast('.')
         for (mn in methodNames) {
             val found = cls.declaredMethods.filter { it.name == mn }
             if (found.isEmpty()) {
-                emit(module, "chrome MISS $shortCls.$mn")
+                emitMeta(module, "MISS $shortCls.$mn")
             } else {
                 found.forEach { m ->
-                    emit(module, "chrome SIG $shortCls.$mn(${sig(m)})")
+                    emitMeta(module, "SIG $shortCls.$mn(${sig(m)})")
                 }
             }
         }
@@ -304,26 +307,101 @@ object ChromeHookSpike {
     private fun extractGurl(module: XposedModule, obj: Any?): String {
         if (obj == null) return ""
         if (obj is String) return obj
-        return try {
-            val m = obj.javaClass.getMethod("getSpec")
-            val spec = m.invoke(obj) as? String ?: ""
-            if (gurlSpecChecked.compareAndSet(false, true)) {
-                emit(module, "chrome GURL.getSpec ok cls=${obj.javaClass.simpleName}")
-            }
-            spec
-        } catch (t: Throwable) {
-            if (gurlSpecChecked.compareAndSet(false, true)) {
-                emit(module, "chrome GURL.getSpec MISS cls=${obj.javaClass.simpleName} (${t.javaClass.simpleName})")
-            }
-            obj.toString()
+        val cls = obj.javaClass
+
+        // Fast path: cached method discovered on first GURL call.
+        cachedGurlGetter.get()?.let { getter ->
+            val v = runCatching { getter.invoke(obj) as? String }.getOrNull()
+            if (v != null) return v
         }
+
+        // Log GURL's zero-arg String methods & String fields once (survives R8 renaming!).
+        if (gurlFieldsLogged.compareAndSet(false, true)) {
+            val strMethods = (cls.declaredMethods.toList() + cls.methods.toList())
+                .filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" }
+                .map { it.name }
+                .distinct()
+            val strFields = cls.declaredFields
+                .filter { it.type == String::class.java }
+                .map { it.name }
+            emitMeta(module, "GURL cls=${cls.name} strM=$strMethods strF=$strFields")
+        }
+
+        // Probe all ()->String methods returning a URL scheme; pick the LONGEST match
+        // (preferring getSpec on ties) so getOrigin() cannot shadow getSpec() after R8 shuffle.
+        val candidates = (
+            listOfNotNull(runCatching { cls.getMethod("getSpec") }.getOrNull()) +
+                cls.declaredMethods.filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" } +
+                cls.methods.filter { it.parameterCount == 0 && it.returnType == String::class.java && it.name != "toString" }
+            ).distinctBy { it.name }
+        var bestMethod: Method? = null
+        var bestMethodVal = ""
+        for (m in candidates) {
+            val v = runCatching {
+                m.isAccessible = true
+                m.invoke(obj) as? String
+            }.getOrNull().orEmpty()
+            if (isUrlLike(v) && (v.length > bestMethodVal.length || (v.length == bestMethodVal.length && m.name == "getSpec"))) {
+                bestMethod = m
+                bestMethodVal = v
+            }
+        }
+        if (bestMethod != null) {
+            if (cachedGurlGetter.compareAndSet(null, bestMethod)) {
+                emitMeta(module, "GURL_GETTER=${bestMethod.name}() len=${bestMethodVal.length}")
+            }
+            return bestMethodVal
+        }
+        // Fallback: probe declared String fields (also pick longest URL-like match).
+        var bestFieldName: String? = null
+        var bestFieldVal = ""
+        for (f in cls.declaredFields.filter { it.type == String::class.java }) {
+            val v = runCatching {
+                f.isAccessible = true
+                f.get(obj) as? String
+            }.getOrNull().orEmpty()
+            if (isUrlLike(v) && v.length > bestFieldVal.length) {
+                bestFieldName = f.name
+                bestFieldVal = v
+            }
+        }
+        if (bestFieldName != null) {
+            if (gurlSpecChecked.compareAndSet(false, true)) {
+                emitMeta(module, "GURL_FIELD=$bestFieldName len=${bestFieldVal.length}")
+            }
+            return bestFieldVal
+        }
+        return obj.toString()
     }
+
+    private fun isUrlLike(v: String): Boolean =
+        v.startsWith("http://") || v.startsWith("https://") ||
+            v.startsWith("blob:") || v.startsWith("data:") || v.startsWith("magnet:")
 
     private fun sig(method: Method): String =
         method.parameterTypes.joinToString(",") { it.simpleName }
 
     private fun short(s: String, max: Int): String =
         if (s.length <= max) s else s.take(max - 1) + "…"
+
+    private fun emitMeta(module: XposedModule, msg: String, append: Boolean = true) {
+        module.log(Log.INFO, TAG, "META: $msg")
+        val resolver = resolverRef.get() ?: return
+        asyncPool.submit {
+            try {
+                resolver.call(
+                    BRIDGE_URI,
+                    "record_chrome_meta",
+                    null,
+                    Bundle().apply {
+                        putString("text", msg)
+                        putBoolean("append", append)
+                    },
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     private fun emit(module: XposedModule, msg: String) {
         module.log(Log.INFO, TAG, msg)

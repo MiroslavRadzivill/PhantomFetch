@@ -46,7 +46,8 @@ class FetchBridgeProvider : ContentProvider() {
             callerUid == android.os.Process.SYSTEM_UID ||
             ctx.packageManager.getPackagesForUid(callerUid)?.contains(DOWNLOAD_PROVIDER_PKG) == true
         val isVerifiedChrome = !isTrustedCore && isVerifiedChromeUid(ctx, callerUid)
-        if (!isTrustedCore && !(isVerifiedChrome && method == "record_hook_event")) {
+        val chromeAllowed = isVerifiedChrome && (method == "record_hook_event" || method == "record_chrome_meta")
+        if (!isTrustedCore && !chromeAllowed) {
             return Bundle().apply {
                 putBoolean("accepted", false)
                 putString("reason", "caller_denied:uid=$callerUid")
@@ -70,6 +71,11 @@ class FetchBridgeProvider : ContentProvider() {
             "record_hook_event" -> {
                 val msg = extras?.getString("msg")?.takeIf { it.isNotBlank() }
                 if (msg != null) recordHookEvent(app, msg)
+                Bundle().apply { putBoolean("ok", true) }
+            }
+            "record_chrome_meta" -> {
+                val text = extras?.getString("text")
+                if (text != null) recordChromeMeta(app, text, append = extras.getBoolean("append", true))
                 Bundle().apply { putBoolean("ok", true) }
             }
             else -> Bundle()
@@ -254,6 +260,7 @@ class FetchBridgeProvider : ContentProvider() {
         private const val PROMPT_NOTIF_ID = 4209
         private const val PREFS_DIAG = "phantomfetch_diag"
         private const val KEY_EVENTS = "hook_events"
+        private const val KEY_CHROME_META = "chrome_meta"
         private const val MAX_EVENTS = 40
         private val verifiedChromeUid = java.util.concurrent.atomic.AtomicInteger(-1)
         private val CHROME_CERT_SHA256: ByteArray =
@@ -280,6 +287,28 @@ class FetchBridgeProvider : ContentProvider() {
         fun clearHookEvents(context: Context) {
             context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
                 .edit().remove(KEY_EVENTS).apply()
+        }
+
+        @Synchronized
+        fun recordChromeMeta(context: Context, text: String, append: Boolean) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+            val next = if (!append) {
+                text
+            } else {
+                val prev = prefs.getString(KEY_CHROME_META, "").orEmpty()
+                val combined = if (prev.isBlank()) text else "$prev\n$text"
+                combined.lines().takeLast(60).joinToString("\n")
+            }
+            prefs.edit().putString(KEY_CHROME_META, next).apply()
+        }
+
+        fun getChromeMeta(context: Context): String =
+            context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+                .getString(KEY_CHROME_META, "").orEmpty()
+
+        fun clearChromeMeta(context: Context) {
+            context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+                .edit().remove(KEY_CHROME_META).apply()
         }
 
         fun canonicalizeUrl(url: String): String = url.trim().substringBefore('#')

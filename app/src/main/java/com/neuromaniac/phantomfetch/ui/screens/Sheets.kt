@@ -667,26 +667,43 @@ fun DiagnosticsSheet(
 
             SectionHeader("ЖУРНАЛ ХУКА")
             val diagContext = LocalContext.current
+            var chromeMeta by remember { mutableStateOf(FetchBridgeProvider.getChromeMeta(app)) }
             GroupedListContainer {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        if (hookEvents.isNotEmpty()) {
+                        if (hookEvents.isNotEmpty() || chromeMeta.isNotBlank()) {
                             TextButton(onClick = {
+                                val combined = buildString {
+                                    if (chromeMeta.isNotBlank()) {
+                                        appendLine("=== CHROME META ===")
+                                        appendLine(chromeMeta)
+                                        appendLine("=== EVENTS ===")
+                                    }
+                                    append(hookEvents.joinToString("\n"))
+                                }
                                 val cm = diagContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("phantomfetch_log", hookEvents.joinToString("\n")))
-                                Toast.makeText(diagContext, "Журнал скопирован (${hookEvents.size})", Toast.LENGTH_SHORT).show()
+                                cm.setPrimaryClip(ClipData.newPlainText("phantomfetch_log", combined))
+                                Toast.makeText(diagContext, "Журнал скопирован", Toast.LENGTH_SHORT).show()
                             }) { Text("Копировать", color = c.accent) }
                         }
                         TextButton(onClick = {
                             app.xposed.refreshStatus()
                             hookEvents = FetchBridgeProvider.getHookEvents(app)
+                            chromeMeta = FetchBridgeProvider.getChromeMeta(app)
                         }) { Text("Обновить", color = c.accent) }
-                        if (hookEvents.isNotEmpty()) {
+                        if (hookEvents.isNotEmpty() || chromeMeta.isNotBlank()) {
                             TextButton(onClick = {
                                 FetchBridgeProvider.clearHookEvents(app)
+                                FetchBridgeProvider.clearChromeMeta(app)
                                 hookEvents = emptyList()
+                                chromeMeta = ""
                             }) { Text("Очистить", color = c.danger) }
                         }
+                    }
+                    if (chromeMeta.isNotBlank()) {
+                        Text("Chrome сигнатуры:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+                        Text(chromeMeta, fontSize = 10.5.sp, color = c.textPrimary, style = FetchTheme.tnumStyle)
+                        GroupHairline()
                     }
                     if (hookEvents.isEmpty()) {
                         Text(
