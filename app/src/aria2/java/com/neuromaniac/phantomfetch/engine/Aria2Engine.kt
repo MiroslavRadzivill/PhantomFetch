@@ -152,6 +152,9 @@ object Aria2Engine {
                 }
             }.ifBlank { null }
 
+            if (cancelled.get()) {
+                throw CancellationException("Cancelled")
+            }
             onProgress(completed, if (total > 0L) total else -1L, speed, hint)
 
             when (status) {
@@ -320,10 +323,9 @@ object Aria2Engine {
         val gid = getGid(context, taskId)
         clearGid(context, taskId)
         if (gid != null) {
-            runCatching {
-                Aria2Native.call("aria2.forceRemove", JSONArray().put(gid))
-                saveSession(context)
-            }
+            runCatching { Aria2Native.call("aria2.forceRemove", JSONArray().put(gid)) }
+            runCatching { Aria2Native.call("aria2.removeDownloadResult", JSONArray().put(gid)) }
+            saveSession(context)
         }
     }
 
