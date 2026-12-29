@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*-aria2*']
   workflow_dispatch:
+    inputs:
+      reuse_native_artifact_id:
+        description: 'Optional existing aria2-jniLibs artifact ID to skip native rebuild'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -11,6 +16,7 @@ permissions:
 jobs:
   build-aria2-lib:
     name: Build aria2-next JNI (arm64-v8a)
+    if: ${{ inputs.reuse_native_artifact_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,14 +71,32 @@ jobs:
   build-apk:
     name: Build PhantomFetch aria2 APK
     needs: build-aria2-lib
+    if: ${{ always() && (needs.build-aria2-lib.result == 'success' || needs.build-aria2-lib.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - name: Download built aria2-jniLibs
+        if: ${{ inputs.reuse_native_artifact_id == '' }}
+        uses: actions/download-artifact@v4
         with:
           name: aria2-jniLibs
           path: aria2-jniLibs/
+
+      - name: Download reused aria2-jniLibs
+        if: ${{ inputs.reuse_native_artifact_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ART_ID: ${{ inputs.reuse_native_artifact_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p aria2-jniLibs
+          curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${ART_ID}/zip" \
+            -o "$RUNNER_TEMP/aria2-jni.zip"
+          unzip -q "$RUNNER_TEMP/aria2-jni.zip" -d aria2-jniLibs/
+          rm -f "$RUNNER_TEMP/aria2-jni.zip"
+          ls -lh aria2-jniLibs/arm64-v8a/libphantom_aria2.so
 
       - uses: actions/setup-java@v4
         with:

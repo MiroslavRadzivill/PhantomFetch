@@ -14,14 +14,14 @@ internal object Aria2Native {
     private const val TAG = "PF-Aria2"
 
     @Volatile private var loaded = false
-    @Volatile private var attempted = false
     @Volatile private var initialized = false
     @Volatile private var cachedVersion: String? = null
+    @Volatile var lastError: String? = null
+        private set
 
     @Synchronized
     fun ensureReady(context: Context, maxThreads: Int = 16): Boolean {
-        if (attempted && initialized) return true
-        attempted = true
+        if (initialized) return true
         return runCatching {
             if (!loaded) {
                 System.loadLibrary("phantom_aria2")
@@ -29,35 +29,50 @@ internal object Aria2Native {
             }
             val stateDir = File(context.filesDir, "aria2-next").apply { mkdirs() }
             val caBundle = buildCaBundle(stateDir)
+            // Required minimal global options (same as DLManagerEnhance).
+            call(
+                "aria2.changeGlobalOption",
+                JSONArray().put(
+                    JSONObject()
+                        .put("state-dir", stateDir.absolutePath)
+                        .put("ca-certificate", caBundle.absolutePath),
+                ),
+            )
+            // Apply verified optional defaults individually so one unsupported key never aborts init.
             val threads = maxThreads.coerceIn(1, 32).toString()
-            val opts = JSONObject()
-                .put("state-dir", stateDir.absolutePath)
-                .put("ca-certificate", caBundle.absolutePath)
-                .put("continue", "true")
-                .put("dynamic-split", "true")
-                .put("auto-save-session", "true")
-                .put("auto-file-renaming", "true")
-                .put("enable-dht", "true")
-                .put("enable-peer-exchange", "true")
-                .put("bt-enable-lpd", "true")
-                .put("seed-time", "0")
-                .put("check-integrity", "true")
-                .put("max-connection-per-server", threads)
-                .put("split", threads)
-                .put("min-split-size", "512K")
-                .put("connect-timeout", "15")
-                .put("timeout", "30")
-                .put("max-tries", "5")
-                .put("retry-wait", "3")
-                .put("follow-torrent", "true")
-                .put("follow-metalink", "true")
-            call("aria2.changeGlobalOption", JSONArray().put(opts))
+            val optionalDefaults = listOf(
+                "continue" to "true",
+                "dynamic-split" to "true",
+                "auto-save-session" to "true",
+                "auto-file-renaming" to "true",
+                "enable-dht" to "true",
+                "enable-peer-exchange" to "true",
+                "bt-enable-lpd" to "true",
+                "seed-time" to "0",
+                "max-connection-per-server" to threads,
+                "split" to threads,
+                "min-split-size" to "512K",
+                "connect-timeout" to "15",
+                "timeout" to "30",
+                "max-tries" to "5",
+                "retry-wait" to "3",
+            )
+            for ((k, v) in optionalDefaults) {
+                runCatching {
+                    call("aria2.changeGlobalOption", JSONArray().put(JSONObject().put(k, v)))
+                }.onFailure { err ->
+                    Log.w(TAG, "Skipping optional global option $k=$v: ${err.message}")
+                }
+            }
             val ver = (call("aria2.getVersion") as JSONObject).optString("version", "3.1.3")
             cachedVersion = ver
+            lastError = null
             Log.i(TAG, "aria2-next ready: $ver")
             true
-        }.onFailure {
-            Log.e(TAG, "aria2-next initialization failed", it)
+        }.onFailure { err ->
+            val msg = "${err.javaClass.simpleName}: ${err.message ?: "unknown"}"
+            lastError = msg
+            Log.e(TAG, "aria2-next initialization failed: $msg", err)
         }.getOrDefault(false).also { initialized = it }
     }
 

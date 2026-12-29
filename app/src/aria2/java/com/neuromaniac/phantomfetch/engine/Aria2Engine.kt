@@ -83,7 +83,9 @@ object Aria2Engine {
         cancelled: AtomicBoolean,
         onProgress: suspend (downloaded: Long, total: Long, speedBps: Long, statusHint: String?) -> Unit,
     ): List<File> {
-        check(ensureReady(context, maxThreads)) { "Не удалось инициализировать aria2-next" }
+        check(ensureReady(context, maxThreads)) {
+            "Не удалось инициализировать aria2-next: ${Aria2Native.lastError ?: "неизвестная ошибка"}"
+        }
         outputDir.mkdirs()
 
         var gid = getGid(context, task.id)
