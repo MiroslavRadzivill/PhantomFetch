@@ -189,7 +189,11 @@ class PhantomFetchHook : XposedModule() {
                 put("uri", DownloadInterceptPolicy.SENTINEL_URI)
                 put("destination", DownloadInterceptPolicy.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD)
                 put("status", 200)
-                put("visibility", 2)
+                // Never force visibility=2 (VISIBILITY_HIDDEN): unprivileged callers fail
+                // DownloadProvider.checkInsertPermissions() with SecurityException.
+                if (!containsKey("visibility")) {
+                    put("visibility", 0)
+                }
                 put("is_visible_in_downloads_ui", 0)
                 put("title", displayTitle)
                 put("_display_name", displayTitle)
@@ -211,6 +215,16 @@ class PhantomFetchHook : XposedModule() {
                 putBoolean("deduplicated", dedup)
             }
             if (sentinelResult != null) {
+                // Best-effort hide placeholder row from stock completion notification (as provider identity).
+                if (sentinelResult is Uri) {
+                    val tok = Binder.clearCallingIdentity()
+                    try {
+                        resolver.update(sentinelResult, ContentValues().apply { put("visibility", 2) }, null, null)
+                    } catch (_: Throwable) {
+                    } finally {
+                        Binder.restoreCallingIdentity(tok)
+                    }
+                }
                 callBridgeWithTimeout(resolver, "confirm", phase2Payload, CONFIRM_TIMEOUT_MS)
                 log(Log.INFO, TAG, "Intercepted $callerLabel -> $displayTitle (dedup=$dedup)")
                 recordEventAsync(resolver, "$callerLabel → перехвачен: $displayTitle" + if (dedup) " (дубль)" else "")
