@@ -63,6 +63,11 @@ class FetchBridgeProvider : ContentProvider() {
             "abort" -> handleAbort(app, extras)
             "enqueue" -> handleDirectEnqueue(app, extras)
             "clipboard_prompt" -> handleClipboardPrompt(app, extras)
+            "record_hook_event" -> {
+                val msg = extras?.getString("msg")?.takeIf { it.isNotBlank() }
+                if (msg != null) recordHookEvent(app, msg)
+                Bundle().apply { putBoolean("ok", true) }
+            }
             else -> Bundle()
         }
     }
@@ -217,6 +222,29 @@ class FetchBridgeProvider : ContentProvider() {
     companion object {
         private const val CHANNEL_CLIP_PROMPT = "pf_clip_prompt"
         private const val PROMPT_NOTIF_ID = 4209
+        private const val PREFS_DIAG = "phantomfetch_diag"
+        private const val KEY_EVENTS = "hook_events"
+        private const val MAX_EVENTS = 12
+
+        fun recordHookEvent(context: Context, message: String) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+            val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            val line = "$stamp · $message"
+            val prev = getHookEvents(context)
+            val next = (listOf(line) + prev).take(MAX_EVENTS)
+            prefs.edit().putString(KEY_EVENTS, next.joinToString("\n")).apply()
+        }
+
+        fun getHookEvents(context: Context): List<String> {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_EVENTS, "").orEmpty()
+            return if (raw.isBlank()) emptyList() else raw.lines().filter { it.isNotBlank() }
+        }
+
+        fun clearHookEvents(context: Context) {
+            context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
+                .edit().remove(KEY_EVENTS).apply()
+        }
 
         fun canonicalizeUrl(url: String): String = url.trim().substringBefore('#')
 
@@ -227,6 +255,8 @@ class FetchBridgeProvider : ContentProvider() {
                 lower.endsWith(".apk") || m.contains("package-archive") -> "APK"
                 m.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") -> "Video"
                 m.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".m4a") -> "Audio"
+                lower.endsWith(".zip") || lower.endsWith(".7z") || lower.endsWith(".rar") || lower.endsWith(".tar") || lower.endsWith(".gz") -> "Archives"
+                lower.endsWith(".torrent") || m.contains("bittorrent") -> "Torrents"
                 else -> "Other"
             }
         }

@@ -44,8 +44,8 @@ class FetchPrefs(context: Context) {
             .putString("network_policy", next.networkPolicy.name)
             .putBoolean("only_while_charging", next.onlyWhileCharging)
             .putBoolean("auto_resume_on_network", next.autoResumeOnNetwork)
-            .putInt("max_parallel_files", next.maxParallelFiles.coerceIn(1, 3))
-            .putInt("max_threads_per_file", next.maxThreadsPerFile.coerceIn(1, 16))
+            .putInt("max_parallel_files", next.maxParallelFiles.coerceIn(1, 4))
+            .putInt("max_threads_per_file", next.maxThreadsPerFile.coerceIn(1, 32))
             .putString("glass_level", next.glassLevel.name)
             .putLong("min_size_bytes", next.minSizeBytes.coerceAtLeast(0L))
             .putString("preferred_quality", next.preferredQuality)
@@ -68,13 +68,13 @@ class FetchPrefs(context: Context) {
     fun getDomainThreadCap(host: String): Int? {
         val json = runCatching { JSONObject(prefs.getString("domain_caps", "{}") ?: "{}") }.getOrNull()
             ?: return null
-        return if (json.has(host)) json.optInt(host, 4).coerceIn(1, 16) else null
+        return if (json.has(host)) json.optInt(host, 4).coerceIn(1, 32) else null
     }
 
     fun setDomainThreadCap(host: String, cap: Int) {
         val json = runCatching { JSONObject(prefs.getString("domain_caps", "{}") ?: "{}") }
             .getOrDefault(JSONObject())
-        json.put(host, cap.coerceIn(1, 16))
+        json.put(host, cap.coerceIn(1, 32))
         prefs.edit().putString("domain_caps", json.toString()).apply()
     }
 
@@ -86,8 +86,8 @@ class FetchPrefs(context: Context) {
         }.getOrDefault(NetworkPolicy.ANY),
         onlyWhileCharging = prefs.getBoolean("only_while_charging", false),
         autoResumeOnNetwork = prefs.getBoolean("auto_resume_on_network", true),
-        maxParallelFiles = prefs.getInt("max_parallel_files", 2).coerceIn(1, 3),
-        maxThreadsPerFile = prefs.getInt("max_threads_per_file", 16).coerceIn(1, 16),
+        maxParallelFiles = prefs.getInt("max_parallel_files", 2).coerceIn(1, 4),
+        maxThreadsPerFile = prefs.getInt("max_threads_per_file", 16).coerceIn(1, 32),
         glassLevel = runCatching {
             GlassLevel.valueOf(prefs.getString("glass_level", GlassLevel.FULL.name) ?: GlassLevel.FULL.name)
         }.getOrDefault(GlassLevel.FULL),

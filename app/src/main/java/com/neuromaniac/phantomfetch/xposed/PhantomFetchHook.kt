@@ -24,9 +24,9 @@ private const val PROVIDER_CLASS = "com.android.providers.downloads.DownloadProv
 private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
 
 private const val CONFIG_CACHE_TTL_MS = 5_000L
-private const val CONFIG_TIMEOUT_MS = 250L
-private const val PREPARE_TIMEOUT_MS = 800L
-private const val CONFIRM_TIMEOUT_MS = 300L
+private const val CONFIG_TIMEOUT_MS = 800L
+private const val PREPARE_TIMEOUT_MS = 2_500L
+private const val CONFIRM_TIMEOUT_MS = 1_000L
 
 /**
  * Intercepts DownloadProvider.insert(Uri, ContentValues) inside com.android.providers.downloads.
@@ -136,8 +136,17 @@ class PhantomFetchHook : XposedModule() {
                 extraBlacklist = config.extraBlacklist,
             )
 
-            val intercept = decision as? DownloadInterceptPolicy.Decision.Intercept
-                ?: return chain.proceed()
+            val callerLabel = callingPkg ?: raw.notificationPackage ?: "uid:$callingUid"
+            val intercept = when (decision) {
+                is DownloadInterceptPolicy.Decision.Intercept -> decision
+                is DownloadInterceptPolicy.Decision.PassThrough -> {
+                    if (decision.reason != "sentinel_or_empty_uri") {
+                        log(Log.INFO, TAG, "PassThrough $callerLabel: ${decision.reason}")
+                        recordEventAsync(resolver, "$callerLabel → пропущен (${decision.reason})")
+                    }
+                    return chain.proceed()
+                }
+            }
 
             val payload = Bundle().apply {
                 putString("uri", intercept.uri)
@@ -154,6 +163,9 @@ class PhantomFetchHook : XposedModule() {
             val taskId = prepReply?.getString("task_id")
             val dedup = prepReply?.getBoolean("deduplicated", false) == true
             if (!accepted || taskId.isNullOrBlank()) {
+                val why = if (prepReply == null) "таймаут/недоступен мост" else "отклонён"
+                log(Log.WARN, TAG, "Prepare failed ($why) for $callerLabel")
+                recordEventAsync(resolver, "$callerLabel → системный ($why)")
                 return chain.proceed()
             }
 
@@ -188,15 +200,30 @@ class PhantomFetchHook : XposedModule() {
             }
             if (sentinelResult != null) {
                 callBridgeWithTimeout(resolver, "confirm", phase2Payload, CONFIRM_TIMEOUT_MS)
+                log(Log.INFO, TAG, "Intercepted $callerLabel -> $displayTitle (dedup=$dedup)")
+                recordEventAsync(resolver, "$callerLabel → перехвачен: $displayTitle" + if (dedup) " (дубль)" else "")
                 sentinelResult
             } else {
                 // Sentinel failed -> abort prepared task so only the original DownloadProvider runs.
                 callBridgeWithTimeout(resolver, "abort", phase2Payload, CONFIRM_TIMEOUT_MS)
+                recordEventAsync(resolver, "$callerLabel → системный (ошибка sentinel)")
                 chain.proceed()
             }
         } catch (t: Throwable) {
             log(Log.WARN, TAG, "Fail-open on DownloadProvider.insert: ${t.message}")
             chain.proceed()
+        }
+    }
+
+    private fun recordEventAsync(resolver: ContentResolver, msg: String) {
+        ipcExecutor.submit {
+            val token = Binder.clearCallingIdentity()
+            try {
+                resolver.call(BRIDGE_URI, "record_hook_event", null, Bundle().apply { putString("msg", msg) })
+            } catch (_: Throwable) {
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
         }
     }
 
