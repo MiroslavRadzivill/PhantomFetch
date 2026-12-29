@@ -1,8 +1,13 @@
 package com.neuromaniac.phantomfetch.xposed
 
+import android.app.NotificationManager
+import android.app.job.JobScheduler
 import android.content.ContentProvider
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
@@ -13,6 +18,7 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import org.json.JSONObject
+import java.lang.reflect.Field
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -21,6 +27,9 @@ import java.util.concurrent.atomic.AtomicReference
 private const val TAG = "PhantomFetchHook"
 private const val TARGET_PKG = "com.android.providers.downloads"
 private const val PROVIDER_CLASS = "com.android.providers.downloads.DownloadProvider"
+private const val HELPERS_CLASS = "com.android.providers.downloads.Helpers"
+private const val JOB_SERVICE_CLASS = "com.android.providers.downloads.DownloadJobService"
+private val ALL_DOWNLOADS_URI: Uri = Uri.parse("content://downloads/all_downloads")
 private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
 
 private const val CONFIG_CACHE_TTL_MS = 5_000L
@@ -38,6 +47,8 @@ private const val CONFIRM_TIMEOUT_MS = 1_000L
  *  - Uses bounded ExecutorService timeouts so a frozen/dead PhantomFetch never hangs DownloadProvider.
  *  - Checks BOTH real UID-derived calling packages and notificationpackage against the blacklist.
  *  - Two-phase handoff (prepare -> sentinel insert -> confirm / abort) eliminates double downloads.
+ *  - Suppresses JobScheduler scheduling and finalizes/deletes the sentinel row directly in SQLite
+ *    so stock DownloadProvider never attempts to fetch SENTINEL_URI or posts an error notification.
  */
 class PhantomFetchHook : XposedModule() {
 
@@ -52,6 +63,9 @@ class PhantomFetchHook : XposedModule() {
     }
     private val cachedConfig = AtomicReference(CachedConfig(true, 0L, emptySet()))
     private val cachedAtMs = AtomicLong(0L)
+    private val inSentinelInsert = ThreadLocal<Boolean>()
+    private val openHelperField = AtomicReference<Field?>(null)
+    @Volatile private var openHelperSearched = false
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         log(Log.INFO, TAG, "Loaded in ${param.processName} (api=$apiVersion)")
@@ -83,6 +97,43 @@ class PhantomFetchHook : XposedModule() {
             log(Log.INFO, TAG, "Hooked $PROVIDER_CLASS.insert()")
         }.onFailure {
             log(Log.WARN, TAG, "Failed to hook DownloadProvider.insert: ${it.message}")
+        }
+        installScheduleSuppressHooks(param.classLoader)
+    }
+
+    private fun installScheduleSuppressHooks(classLoader: ClassLoader) {
+        for (clsName in listOf(HELPERS_CLASS, JOB_SERVICE_CLASS)) {
+            runCatching {
+                val cls = classLoader.loadClass(clsName)
+                var hooked = 0
+                for (method in cls.declaredMethods) {
+                    if (method.name == "scheduleJob" &&
+                        method.parameterTypes.isNotEmpty() &&
+                        Context::class.java.isAssignableFrom(method.parameterTypes[0])
+                    ) {
+                        val returnsBoolean = method.returnType == java.lang.Boolean.TYPE ||
+                            method.returnType == java.lang.Boolean::class.java
+                        runCatching { deoptimize(method) }
+                        val sig = method.parameterTypes.joinToString("_") { it.simpleName }
+                        hook(method)
+                            .setId("phantomfetch.suppress.$clsName.$sig")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept { chain ->
+                                if (inSentinelInsert.get() == true) {
+                                    if (returnsBoolean) true else null
+                                } else {
+                                    chain.proceed()
+                                }
+                            }
+                        hooked++
+                    }
+                }
+                if (hooked > 0) {
+                    log(Log.INFO, TAG, "Hooked $hooked scheduleJob method(s) in $clsName")
+                }
+            }.onFailure {
+                log(Log.INFO, TAG, "Skip scheduleJob hook in $clsName: ${it.message}")
+            }
         }
     }
 
@@ -197,11 +248,14 @@ class PhantomFetchHook : XposedModule() {
             }
             val originalUri = chain.args[0]
             var sentinelErr: String? = null
+            inSentinelInsert.set(true)
             val sentinelResult = try {
                 chain.proceed(arrayOf(originalUri, sentinelValues))
             } catch (t: Throwable) {
                 sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
                 null
+            } finally {
+                inSentinelInsert.set(false)
             }
 
             val phase2Payload = Bundle().apply {
@@ -209,33 +263,17 @@ class PhantomFetchHook : XposedModule() {
                 putBoolean("deduplicated", dedup)
             }
             if (sentinelResult != null) {
-                // Immediately finalize & hide placeholder row as provider identity so stock DownloadManager
-                // never attempts to fetch or notify for it.
-                if (sentinelResult is Uri) {
-                    val tok = Binder.clearCallingIdentity()
-                    try {
-                        resolver.update(
-                            sentinelResult,
-                            ContentValues().apply {
-                                put("uri", DownloadInterceptPolicy.SENTINEL_URI)
-                                put("status", 200)
-                                put("control", 1)
-                                put("visibility", 2)
-                                put("is_visible_in_downloads_ui", 0)
-                                put("_display_name", displayTitle)
-                                putNull("hint")
-                            },
-                            null,
-                            null,
-                        )
-                    } catch (_: Throwable) {
-                    } finally {
-                        Binder.restoreCallingIdentity(tok)
-                    }
+                val hideStatus = if (sentinelResult is Uri) {
+                    hideSentinelRow(provider, context, resolver, sentinelResult)
+                } else {
+                    "non-uri"
                 }
                 callBridgeWithTimeout(resolver, "confirm", phase2Payload, CONFIRM_TIMEOUT_MS)
-                log(Log.INFO, TAG, "Intercepted $callerLabel -> $displayTitle (dedup=$dedup)")
-                recordEventAsync(resolver, "$callerLabel → перехвачен: $displayTitle" + if (dedup) " (дубль)" else "")
+                log(Log.INFO, TAG, "Intercepted $callerLabel -> $displayTitle (dedup=$dedup, hide=$hideStatus)")
+                recordEventAsync(
+                    resolver,
+                    "$callerLabel → перехвачен: $displayTitle [$hideStatus]" + if (dedup) " (дубль)" else "",
+                )
                 sentinelResult
             } else {
                 // Sentinel failed -> abort prepared task so only the original DownloadProvider runs.
@@ -249,6 +287,88 @@ class PhantomFetchHook : XposedModule() {
             log(Log.WARN, TAG, "Fail-open on DownloadProvider.insert: ${t.message}")
             chain.proceed()
         }
+    }
+
+    private fun hideSentinelRow(
+        provider: ContentProvider,
+        context: Context,
+        resolver: ContentResolver,
+        sentinelUri: Uri,
+    ): String {
+        val rowId = runCatching { ContentUris.parseId(sentinelUri) }.getOrDefault(-1L)
+        val hideValues = ContentValues().apply {
+            put("uri", DownloadInterceptPolicy.SENTINEL_URI)
+            put("status", 200)
+            put("control", 1)
+            put("visibility", 2)
+            put("is_visible_in_downloads_ui", 0)
+            put("deleted", 1)
+            putNull("hint")
+        }
+        val tok = Binder.clearCallingIdentity()
+        return try {
+            if (rowId > 0L) {
+                runCatching {
+                    context.getSystemService(JobScheduler::class.java)?.cancel(rowId.toInt())
+                }
+                runCatching {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    nm?.cancel("3:$rowId", 0)
+                    nm?.cancel("1:$rowId", 0)
+                    nm?.cancel("2:$rowId", 0)
+                    nm?.cancel(rowId.toInt())
+                }
+            }
+            var dbErr: String? = null
+            if (rowId > 0L) {
+                try {
+                    val db = findOpenHelper(provider)?.writableDatabase
+                    if (db != null) {
+                        val rows = db.update("downloads", hideValues, "_id = ?", arrayOf(rowId.toString()))
+                        if (rows > 0) return "db"
+                        dbErr = "db:0"
+                    }
+                } catch (t: Throwable) {
+                    dbErr = "db:${t.javaClass.simpleName}"
+                }
+            }
+            val targetUri = if (rowId > 0L) {
+                ContentUris.withAppendedId(ALL_DOWNLOADS_URI, rowId)
+            } else {
+                sentinelUri
+            }
+            try {
+                val rows = resolver.update(targetUri, hideValues, null, null)
+                if (rows > 0) "res:$rows" else (dbErr ?: "res:0")
+            } catch (t: Throwable) {
+                val msg = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
+                if (dbErr != null) "$dbErr/$msg" else "err:$msg"
+            }
+        } finally {
+            Binder.restoreCallingIdentity(tok)
+        }
+    }
+
+    private fun findOpenHelper(provider: ContentProvider): SQLiteOpenHelper? {
+        if (!openHelperSearched) {
+            var found: Field? = null
+            var cls: Class<*>? = provider.javaClass
+            while (cls != null && cls != Any::class.java && found == null) {
+                val byName = runCatching { cls.getDeclaredField("mOpenHelper") }.getOrNull()
+                if (byName != null && SQLiteOpenHelper::class.java.isAssignableFrom(byName.type)) {
+                    found = byName
+                } else {
+                    found = cls.declaredFields.firstOrNull {
+                        SQLiteOpenHelper::class.java.isAssignableFrom(it.type)
+                    }
+                }
+                cls = cls.superclass
+            }
+            found?.isAccessible = true
+            openHelperField.set(found)
+            openHelperSearched = true
+        }
+        return runCatching { openHelperField.get()?.get(provider) as? SQLiteOpenHelper }.getOrNull()
     }
 
     private fun recordEventAsync(resolver: ContentResolver, msg: String) {
