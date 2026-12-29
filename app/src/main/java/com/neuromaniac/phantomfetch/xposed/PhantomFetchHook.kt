@@ -170,28 +170,23 @@ class PhantomFetchHook : XposedModule() {
                 return chain.proceed()
             }
 
-            // Phase 2: write harmless sentinel row (destination=6, status=200) to avoid NPE and double fetch.
+            // Phase 2: write harmless sentinel row preserving caller's valid destination/hint/visibility
+            // so DownloadProvider.checkInsertPermissions() and checkFileUriDestination() always pass.
             val displayTitle = intercept.title
                 ?: intercept.uri.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
             val sentinelValues = ContentValues(values).apply {
-                // Strip request/auth headers, file paths, and non-public columns rejected by checkInsertPermissions().
                 val toRemove = keySet().filter {
                     it.startsWith("http_header_") ||
                         it == "cookiedata" ||
                         it == "useragent" ||
                         it == "referer" ||
-                        it == "hint" ||
-                        it == "_data" ||
-                        it == "local_filename" ||
                         it == "etag" ||
-                        it == "_display_name"
+                        it == "_display_name" ||
+                        it == "_data" ||
+                        it == "local_filename"
                 }
                 toRemove.forEach { remove(it) }
                 put("uri", DownloadInterceptPolicy.SENTINEL_URI)
-                put("destination", DownloadInterceptPolicy.DESTINATION_NON_DOWNLOADMANAGER_DOWNLOAD)
-                put("status", 200)
-                // Never force visibility=2 (VISIBILITY_HIDDEN): unprivileged callers fail
-                // DownloadProvider.checkInsertPermissions() with SecurityException.
                 if (!containsKey("visibility")) {
                     put("visibility", 0)
                 }
@@ -204,19 +199,6 @@ class PhantomFetchHook : XposedModule() {
             var sentinelErr: String? = null
             val sentinelResult = try {
                 chain.proceed(arrayOf(originalUri, sentinelValues))
-            } catch (t: SecurityException) {
-                if (t.message?.contains("status", ignoreCase = true) == true) {
-                    sentinelValues.remove("status")
-                    try {
-                        chain.proceed(arrayOf(originalUri, sentinelValues))
-                    } catch (t2: Throwable) {
-                        sentinelErr = "${t2.javaClass.simpleName}: ${t2.message ?: ""}".trim()
-                        null
-                    }
-                } else {
-                    sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
-                    null
-                }
             } catch (t: Throwable) {
                 sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
                 null
@@ -227,17 +209,21 @@ class PhantomFetchHook : XposedModule() {
                 putBoolean("deduplicated", dedup)
             }
             if (sentinelResult != null) {
-                // Best-effort finalize & hide placeholder row as provider identity.
+                // Immediately finalize & hide placeholder row as provider identity so stock DownloadManager
+                // never attempts to fetch or notify for it.
                 if (sentinelResult is Uri) {
                     val tok = Binder.clearCallingIdentity()
                     try {
                         resolver.update(
                             sentinelResult,
                             ContentValues().apply {
+                                put("uri", DownloadInterceptPolicy.SENTINEL_URI)
                                 put("status", 200)
+                                put("control", 1)
                                 put("visibility", 2)
                                 put("is_visible_in_downloads_ui", 0)
                                 put("_display_name", displayTitle)
+                                putNull("hint")
                             },
                             null,
                             null,
