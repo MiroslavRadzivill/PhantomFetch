@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build-aria2-lib:
@@ -91,9 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p aria2-jniLibs
-          curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${ART_ID}/zip" \
-            -o "$RUNNER_TEMP/aria2-jni.zip"
+          gh api "repos/${{ github.repository }}/actions/artifacts/${ART_ID}/zip" > "$RUNNER_TEMP/aria2-jni.zip"
           unzip -q "$RUNNER_TEMP/aria2-jni.zip" -d aria2-jniLibs/
           rm -f "$RUNNER_TEMP/aria2-jni.zip"
           ls -lh aria2-jniLibs/arm64-v8a/libphantom_aria2.so
