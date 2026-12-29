@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.neuromaniac.phantomfetch.PhantomFetchApp
+import com.neuromaniac.phantomfetch.R
 import com.neuromaniac.phantomfetch.data.DownloadStatus
 import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
 import com.neuromaniac.phantomfetch.data.FilenameSanitizer
@@ -25,6 +26,7 @@ import com.neuromaniac.phantomfetch.engine.NetworkLostException
 import com.neuromaniac.phantomfetch.engine.VideoExtractor
 import com.neuromaniac.phantomfetch.engine.YtDlpEngine
 import com.neuromaniac.phantomfetch.ui.MainActivity
+import com.neuromaniac.phantomfetch.ui.util.DisplayFormatters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +53,7 @@ class DownloadService : Service() {
     private val lastNotifMs = ConcurrentHashMap<String, Long>()
     private val pendingOps = AtomicInteger(0)
     @Volatile private var fgOwnerTaskId: String? = null
+    @Volatile private var detachFgOnIdle: Boolean = false
 
     private lateinit var app: PhantomFetchApp
     private lateinit var notifManager: NotificationManager
@@ -125,17 +128,24 @@ class DownloadService : Service() {
                 }
             }
             ACTION_PAUSE_TASK -> if (taskId != null) {
+                val wasFgOwner = fgOwnerTaskId == taskId
                 cancelFlags[taskId]?.set(true)
                 activeJobs[taskId]?.cancel()
-                if (fgOwnerTaskId == taskId) fgOwnerTaskId = null
                 pendingOps.incrementAndGet()
                 scope.launch {
                     try {
                         queueMutex.withLock {
                             val current = app.db.downloadDao().getById(taskId)
                             app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
+                            val reuseFgSlot = wasFgOwner && activeJobs.size <= 1
+                            if (reuseFgSlot) {
+                                detachFgOnIdle = true
+                            }
                             if (current != null && current.id !in canceledIds) {
-                                notifyPaused(current)
+                                notifyPaused(current, targetNotifId = if (reuseFgSlot) FG_NOTIF_ID else taskNotifId(current.id))
+                            }
+                            if (!reuseFgSlot && fgOwnerTaskId == taskId) {
+                                fgOwnerTaskId = null
                             }
                             Aria2Engine.pause(this@DownloadService, taskId)
                             YtDlpEngine.cancel(taskId)
@@ -147,6 +157,7 @@ class DownloadService : Service() {
                 }
             }
             ACTION_RESUME_TASK, ACTION_FORCE_START -> if (taskId != null) {
+                detachFgOnIdle = false
                 canceledIds.remove(taskId)
                 notifManager.cancel(taskNotifId(taskId))
                 val force = action == ACTION_FORCE_START
@@ -171,10 +182,15 @@ class DownloadService : Service() {
                 }
             }
             ACTION_CANCEL_TASK -> if (taskId != null) {
+                val deleteFiles = intent?.getBooleanExtra(EXTRA_DELETE_FILES, false) == true
+                val wasFgOwner = fgOwnerTaskId == taskId
+                if (wasFgOwner) {
+                    detachFgOnIdle = false
+                    fgOwnerTaskId = null
+                }
                 canceledIds.add(taskId)
                 cancelFlags[taskId]?.set(true)
                 activeJobs[taskId]?.cancel()
-                if (fgOwnerTaskId == taskId) fgOwnerTaskId = null
                 notifManager.cancel(taskNotifId(taskId))
                 pendingOps.incrementAndGet()
                 scope.launch {
@@ -184,13 +200,21 @@ class DownloadService : Service() {
                             app.db.downloadDao().deleteById(taskId)
                             Aria2Engine.remove(this@DownloadService, taskId)
                             YtDlpEngine.cancel(taskId)
-                            if (task != null) {
-                                File(task.partPath).parentFile?.deleteRecursively()
+                            if (deleteFiles && task != null) {
+                                runCatching { File(task.partPath).parentFile?.deleteRecursively() }
+                                task.publishedUri?.let { uriStr ->
+                                    runCatching {
+                                        contentResolver.delete(android.net.Uri.parse(uriStr), null, null)
+                                    }
+                                }
                             }
                             activeJobs.remove(taskId)
                             cancelFlags.remove(taskId)
                             lastNotifMs.remove(taskId)
                             notifManager.cancel(taskNotifId(taskId))
+                            if (wasFgOwner && activeJobs.isEmpty()) {
+                                notifManager.cancel(FG_NOTIF_ID)
+                            }
                         }
                     } finally {
                         canceledIds.remove(taskId)
@@ -521,29 +545,38 @@ class DownloadService : Service() {
         if (id in canceledIds || cancelFlags[id]?.get() == true) return
         val now = System.currentTimeMillis()
         val prev = lastNotifMs[id] ?: 0L
-        // Throttle notification updates to <= 4 Hz.
         if (now - prev < 250L) return
         lastNotifMs[id] = now
 
+        val cleanName = if (name.contains(" (") && (name.contains("п") || name.contains("сиды") || name.contains("Проверка"))) {
+            DisplayFormatters.humanize(name.substringBeforeLast(" (")).title + " (${name.substringAfterLast(" (")}"
+        } else {
+            DisplayFormatters.humanize(name).title
+        }
         val percent = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else -1
-        val speedText = if (speedBps > 0L) " • ${formatBytes(speedBps)}/с" else ""
-        val sizeText = if (total > 0L) "${formatBytes(downloaded)} / ${formatBytes(total)}$speedText" else "${formatBytes(downloaded)}$speedText"
+        val speedText = if (speedBps > 0L) " • ${DisplayFormatters.formatSpeed(speedBps)}" else ""
+        val eta = DisplayFormatters.formatEta(downloaded, total, speedBps)?.let { " • ~$it" }.orEmpty()
+        val sizeText = if (total > 0L) {
+            "${DisplayFormatters.formatBytes(downloaded)} из ${DisplayFormatters.formatBytes(total)}$speedText$eta"
+        } else {
+            "${DisplayFormatters.formatBytes(downloaded)}$speedText"
+        }
 
         val pausePi = actionPendingIntent(id, ACTION_PAUSE_TASK, 1)
-        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2)
-        val pauseInterceptPi = actionPendingIntent("global", ACTION_PAUSE_INTERCEPT_10M, 3)
+        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2, deleteFiles = true)
 
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(name)
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFF38BDF8.toInt())
+            .setContentTitle(cleanName)
             .setContentText(sizeText)
             .setContentIntent(openAppIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(100, if (percent >= 0) percent else 0, percent < 0)
             .addAction(0, "Пауза", pausePi)
             .addAction(0, "Отмена", cancelPi)
-            .addAction(0, "Пауза 10м", pauseInterceptPi)
             .build()
         notifManager.notify(resolveProgressNotifId(id), notif)
     }
@@ -557,13 +590,15 @@ class DownloadService : Service() {
 
         val pct = percent.toInt().coerceIn(0, 100)
         val pausePi = actionPendingIntent(id, ACTION_PAUSE_TASK, 1)
-        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2)
+        val cancelPi = actionPendingIntent(id, ACTION_CANCEL_TASK, 2, deleteFiles = true)
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(name)
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFF38BDF8.toInt())
+            .setContentTitle(DisplayFormatters.humanize(name).title)
             .setContentText(line.take(80).ifBlank { "$pct%" })
             .setContentIntent(openAppIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(100, pct, percent <= 0f)
             .addAction(0, "Пауза", pausePi)
@@ -577,9 +612,11 @@ class DownloadService : Service() {
 
     private fun notifyWaiting(task: DownloadTaskEntity) {
         val forcePi = actionPendingIntent(task.id, ACTION_FORCE_START, 4)
+        val cleanName = DisplayFormatters.humanize(task.fileName, task.url, task.mimeType).title
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Ожидает сеть: ${task.fileName}")
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFFFBBF24.toInt())
+            .setContentTitle("Ожидает сеть: $cleanName")
             .setContentText("Продолжится автоматически")
             .setContentIntent(openAppIntent())
             .setSilent(true)
@@ -588,42 +625,55 @@ class DownloadService : Service() {
         notifManager.notify(taskNotifId(task.id), notif)
     }
 
-    private fun notifyPaused(task: DownloadTaskEntity) {
+    private fun notifyPaused(task: DownloadTaskEntity, targetNotifId: Int = taskNotifId(task.id)) {
         val resumePi = actionPendingIntent(task.id, ACTION_RESUME_TASK, 5)
-        val cancelPi = actionPendingIntent(task.id, ACTION_CANCEL_TASK, 2)
+        val cancelPi = actionPendingIntent(task.id, ACTION_CANCEL_TASK, 2, deleteFiles = true)
+        val cleanName = DisplayFormatters.humanize(task.fileName, task.url, task.mimeType).title
         val progressText = if (task.totalBytes > 0L) {
-            "${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}"
+            "${DisplayFormatters.formatBytes(task.downloadedBytes)} из ${DisplayFormatters.formatBytes(task.totalBytes)}"
         } else {
-            formatBytes(task.downloadedBytes)
+            DisplayFormatters.formatBytes(task.downloadedBytes)
         }
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.ic_media_pause)
-            .setContentTitle("На паузе: ${task.fileName}")
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFF94A3B8.toInt())
+            .setContentTitle("На паузе: $cleanName")
             .setContentText(progressText)
             .setContentIntent(openAppIntent())
             .setOngoing(false)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .addAction(0, "Продолжить", resumePi)
             .addAction(0, "Отмена", cancelPi)
             .build()
-        notifManager.notify(taskNotifId(task.id), notif)
+        notifManager.notify(targetNotifId, notif)
     }
 
     private fun notifyCompleted(id: String, name: String) {
+        val cleanName = DisplayFormatters.humanize(name).title
         val notif = NotificationCompat.Builder(this, CHANNEL_DONE)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFF34D399.toInt())
             .setContentTitle("Скачано")
-            .setContentText(name)
+            .setContentText(cleanName)
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
             .build()
         notifManager.notify(taskNotifId(id), notif)
     }
 
-    private fun actionPendingIntent(taskId: String, action: String, salt: Int): PendingIntent {
+    private fun actionPendingIntent(
+        taskId: String,
+        action: String,
+        salt: Int,
+        deleteFiles: Boolean = false,
+    ): PendingIntent {
         val intent = Intent(this, DownloadService::class.java).apply {
             this.action = action
             putExtra(EXTRA_TASK_ID, taskId)
+            if (action == ACTION_CANCEL_TASK) {
+                putExtra(EXTRA_DELETE_FILES, deleteFiles)
+            }
         }
         return PendingIntent.getService(
             this,
@@ -642,11 +692,13 @@ class DownloadService : Service() {
 
     private fun startForegroundCompat(text: String) {
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_notif_fetch)
+            .setColor(0xFF38BDF8.toInt())
             .setContentTitle("PhantomFetch")
             .setContentText(text)
             .setContentIntent(openAppIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -658,8 +710,14 @@ class DownloadService : Service() {
 
     private fun stopForegroundIfIdle() {
         if (activeJobs.isEmpty() && pendingOps.get() <= 0) {
+            val detach = detachFgOnIdle
+            detachFgOnIdle = false
             fgOwnerTaskId = null
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (detach) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
             stopSelf()
         }
     }
@@ -708,15 +766,22 @@ class DownloadService : Service() {
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_URL = "url"
         const val EXTRA_NOTIF_ID = "notif_id"
+        const val EXTRA_DELETE_FILES = "delete_files"
 
         private const val CHANNEL_PROGRESS = "pf_progress"
         private const val CHANNEL_DONE = "pf_done"
         private const val FG_NOTIF_ID = 4201
 
-        fun start(context: Context, action: String, taskId: String? = null) {
+        fun start(
+            context: Context,
+            action: String,
+            taskId: String? = null,
+            deleteFiles: Boolean = false,
+        ) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 this.action = action
                 if (taskId != null) putExtra(EXTRA_TASK_ID, taskId)
+                if (action == ACTION_CANCEL_TASK) putExtra(EXTRA_DELETE_FILES, deleteFiles)
             }
             if (action == ACTION_PROCESS_QUEUE || action == ACTION_RESUME_TASK || action == ACTION_FORCE_START) {
                 runCatching { ContextCompat.startForegroundService(context, intent) }

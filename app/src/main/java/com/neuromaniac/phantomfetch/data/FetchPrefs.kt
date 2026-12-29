@@ -16,6 +16,8 @@ data class FetchSettings(
     val maxParallelFiles: Int = 2,
     val maxThreadsPerFile: Int = 16,
     val glassLevel: GlassLevel = GlassLevel.FULL,
+    val themeMode: ThemeMode = ThemeMode.OBSIDIAN,
+    val accentStyle: AccentStyle = AccentStyle.ICE,
     val minSizeBytes: Long = 128L * 1024L,
     val preferredQuality: String = "1080p",
     val autoDownloadBest: Boolean = true,
@@ -47,6 +49,8 @@ class FetchPrefs(context: Context) {
             .putInt("max_parallel_files", next.maxParallelFiles.coerceIn(1, 4))
             .putInt("max_threads_per_file", next.maxThreadsPerFile.coerceIn(1, 32))
             .putString("glass_level", next.glassLevel.name)
+            .putString("theme_mode", next.themeMode.name)
+            .putString("accent_style", next.accentStyle.name)
             .putLong("min_size_bytes", next.minSizeBytes.coerceAtLeast(0L))
             .putString("preferred_quality", next.preferredQuality)
             .putBoolean("auto_download_best", next.autoDownloadBest)
@@ -91,6 +95,12 @@ class FetchPrefs(context: Context) {
         glassLevel = runCatching {
             GlassLevel.valueOf(prefs.getString("glass_level", GlassLevel.FULL.name) ?: GlassLevel.FULL.name)
         }.getOrDefault(GlassLevel.FULL),
+        themeMode = runCatching {
+            ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.OBSIDIAN.name) ?: ThemeMode.OBSIDIAN.name)
+        }.getOrDefault(ThemeMode.OBSIDIAN),
+        accentStyle = runCatching {
+            AccentStyle.valueOf(prefs.getString("accent_style", AccentStyle.ICE.name) ?: AccentStyle.ICE.name)
+        }.getOrDefault(AccentStyle.ICE),
         minSizeBytes = prefs.getLong("min_size_bytes", 128L * 1024L).coerceAtLeast(0L),
         preferredQuality = prefs.getString("preferred_quality", "1080p") ?: "1080p",
         autoDownloadBest = prefs.getBoolean("auto_download_best", true),

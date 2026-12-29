@@ -36,6 +36,10 @@ object Aria2Engine {
     fun saveSession(context: Context) {}
 
     fun restorePendingTasks(context: Context): List<RestoredAria2Task> = emptyList()
+
+    fun inspectTask(context: Context, taskId: String): TaskLiveDetails? = null
+
+    fun setSelectedFiles(context: Context, taskId: String, selectedIndices: List<Int>): Boolean = false
 }
 
 data class RestoredAria2Task(
@@ -47,4 +51,24 @@ data class RestoredAria2Task(
     val speedBps: Long,
     val dir: String,
     val errorMessage: String?,
+)
+
+data class TorrentFileEntry(
+    val index: Int,
+    val path: String,
+    val length: Long,
+    val completed: Long,
+    val selected: Boolean,
+)
+
+data class TaskLiveDetails(
+    val gid: String,
+    val infoHash: String?,
+    val peers: Int,
+    val seeders: Int,
+    val uploadSpeedBps: Long,
+    val uploadedBytes: Long,
+    val torrentState: String?,
+    val bitfield: String?,
+    val files: List<TorrentFileEntry>,
 )

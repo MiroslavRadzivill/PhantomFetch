@@ -26,6 +26,19 @@ enum class GlassLevel {
     OFF,
 }
 
+enum class ThemeMode {
+    OBSIDIAN,
+    OLED,
+    LIGHT,
+}
+
+enum class AccentStyle {
+    ICE,
+    INDIGO,
+    EMERALD,
+    DYNAMIC,
+}
+
 @Entity(
     tableName = "downloads",
     indices = [

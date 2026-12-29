@@ -21,6 +21,26 @@ data class RestoredAria2Task(
     val errorMessage: String?,
 )
 
+data class TorrentFileEntry(
+    val index: Int,
+    val path: String,
+    val length: Long,
+    val completed: Long,
+    val selected: Boolean,
+)
+
+data class TaskLiveDetails(
+    val gid: String,
+    val infoHash: String?,
+    val peers: Int,
+    val seeders: Int,
+    val uploadSpeedBps: Long,
+    val uploadedBytes: Long,
+    val torrentState: String?,
+    val bitfield: String?,
+    val files: List<TorrentFileEntry>,
+)
+
 /**
  * Full aria2-next 3.1.3 engine for HTTP(S), BitTorrent, magnet, HLS, DASH, SFTP, eD2k, Metalink 4.
  * Supports dynamic splitting, resume, retry, integrity checking, and persistent session recovery.
@@ -89,14 +109,21 @@ object Aria2Engine {
         outputDir.mkdirs()
 
         var gid = getGid(context, task.id)
+        var unpauseGraceTicks = 0
         if (gid != null) {
             val existing = runCatching { tellStatus(gid) }.getOrNull()
             if (existing == null) {
                 gid = null
             } else {
                 when (existing.optString("status")) {
-                    "paused" -> runCatching { Aria2Native.call("aria2.unpause", JSONArray().put(gid)) }
-                    "error" -> runCatching { Aria2Native.call("phantom.retryDownload", JSONArray().put(gid)) }
+                    "paused" -> {
+                        runCatching { Aria2Native.call("aria2.unpause", JSONArray().put(gid)) }
+                        unpauseGraceTicks = 12
+                    }
+                    "error" -> {
+                        runCatching { Aria2Native.call("phantom.retryDownload", JSONArray().put(gid)) }
+                        unpauseGraceTicks = 8
+                    }
                     "complete" -> {
                         val files = extractCompletedFiles(existing, outputDir)
                         if (files.isNotEmpty()) {
@@ -116,6 +143,7 @@ object Aria2Engine {
         }
 
         var currentGid: String = gid
+        var prevCompleted = task.downloadedBytes.coerceAtLeast(0L)
         while (true) {
             if (cancelled.get()) {
                 runCatching { Aria2Native.call("aria2.pause", JSONArray().put(currentGid)) }
@@ -140,22 +168,36 @@ object Aria2Engine {
             }
 
             val total = st.optString("totalLength", "0").toLongOrNull() ?: 0L
-            val completed = st.optString("completedLength", "0").toLongOrNull() ?: 0L
+            val rawCompleted = st.optString("completedLength", "0").toLongOrNull() ?: 0L
+            val btState = st.optJSONObject("bittorrent")?.optString("state").orEmpty()
+            val isChecking = btState.contains("check", ignoreCase = true) ||
+                (status == "waiting" && rawCompleted == 0L && prevCompleted > 0L)
+            val completed = if (isChecking && rawCompleted < prevCompleted) {
+                prevCompleted
+            } else {
+                if (rawCompleted > 0L) prevCompleted = rawCompleted
+                rawCompleted
+            }
             val speed = st.optString("downloadSpeed", "0").toLongOrNull() ?: 0L
             val connections = st.optString("connections", "0").toIntOrNull() ?: 0
             val seeders = st.optString("numSeeders", "0").toIntOrNull() ?: 0
-            val hint = buildString {
-                if (connections > 0) append("${connections}п")
-                if (seeders > 0) {
-                    if (isNotEmpty()) append(" • ")
-                    append("сиды: $seeders")
-                }
-            }.ifBlank { null }
+            val hint = when {
+                isChecking -> "Проверка файлов"
+                else -> buildString {
+                    if (connections > 0) append("${connections}п")
+                    if (seeders > 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("сиды: $seeders")
+                    }
+                }.ifBlank { null }
+            }
 
             if (cancelled.get()) {
                 throw CancellationException("Cancelled")
             }
-            onProgress(completed, if (total > 0L) total else -1L, speed, hint)
+            if (total > 0L || completed > 0L || speed > 0L || isChecking) {
+                onProgress(completed, if (total > 0L) total else task.totalBytes, speed, hint)
+            }
 
             when (status) {
                 "complete" -> {
@@ -180,8 +222,16 @@ object Aria2Engine {
                     throw CancellationException("Removed")
                 }
                 "paused" -> {
+                    if (unpauseGraceTicks > 0) {
+                        unpauseGraceTicks--
+                        delay(300L)
+                        continue
+                    }
                     saveSession(context)
                     throw CancellationException("Paused")
+                }
+                else -> {
+                    unpauseGraceTicks = 0
                 }
             }
             delay(POLL_MS)
@@ -194,6 +244,8 @@ object Aria2Engine {
         outputDir: File,
         maxThreads: Int,
     ): String {
+        val url = task.url.trim()
+        val isTorrent = isTorrentOrSpecial(url) || resolveLocalTorrent(url) != null
         val t = maxThreads.coerceIn(1, 32).toString()
         val opts = JSONObject()
             .put("dir", outputDir.absolutePath)
@@ -202,10 +254,10 @@ object Aria2Engine {
             .put("max-connection-per-server", t)
             .put("split", t)
             .put("min-split-size", "512K")
-            .put("auto-file-renaming", "true")
+            // Never rename torrent payloads on resume/re-add so aria2-next reuses existing pieces!
+            .put("auto-file-renaming", if (isTorrent) "false" else "true")
             .put("seed-time", "0")
 
-        val url = task.url.trim()
         val localTorrent = resolveLocalTorrent(url)
         if (localTorrent != null && localTorrent.isFile) {
             val b64 = Base64.encodeToString(localTorrent.readBytes(), Base64.NO_WRAP)
@@ -363,5 +415,51 @@ object Aria2Engine {
             }
         }
         return result
+    }
+
+    fun inspectTask(context: Context, taskId: String): TaskLiveDetails? {
+        if (!ensureReady(context)) return null
+        val gid = getGid(context, taskId) ?: return null
+        val st = runCatching { tellStatus(gid) }.getOrNull() ?: return null
+        val bt = st.optJSONObject("bittorrent")
+        val filesArr = st.optJSONArray("files")
+        val files = buildList {
+            if (filesArr != null) {
+                for (i in 0 until filesArr.length()) {
+                    val f = filesArr.optJSONObject(i) ?: continue
+                    val idx = f.optString("index").toIntOrNull() ?: (i + 1)
+                    val path = f.optString("path").ifBlank { continue }
+                    val len = f.optString("length", "0").toLongOrNull() ?: 0L
+                    val done = f.optString("completedLength", "0").toLongOrNull() ?: 0L
+                    val sel = f.optString("selected", "true") != "false"
+                    add(TorrentFileEntry(index = idx, path = path, length = len, completed = done, selected = sel))
+                }
+            }
+        }
+        return TaskLiveDetails(
+            gid = gid,
+            infoHash = st.optString("infoHash").ifBlank { null },
+            peers = st.optString("connections", "0").toIntOrNull() ?: 0,
+            seeders = st.optString("numSeeders", "0").toIntOrNull() ?: 0,
+            uploadSpeedBps = st.optString("uploadSpeed", "0").toLongOrNull() ?: 0L,
+            uploadedBytes = st.optString("uploadLength", "0").toLongOrNull() ?: 0L,
+            torrentState = bt?.optString("state")?.ifBlank { null },
+            bitfield = st.optString("bitfield").ifBlank { null },
+            files = files,
+        )
+    }
+
+    fun setSelectedFiles(context: Context, taskId: String, selectedIndices: List<Int>): Boolean {
+        if (!ensureReady(context) || selectedIndices.isEmpty()) return false
+        val gid = getGid(context, taskId) ?: return false
+        val spec = selectedIndices.distinct().sorted().joinToString(",")
+        return runCatching {
+            Aria2Native.call(
+                "aria2.changeOption",
+                JSONArray().put(gid).put(JSONObject().put("select-file", spec)),
+            )
+            saveSession(context)
+            true
+        }.getOrDefault(false)
     }
 }
