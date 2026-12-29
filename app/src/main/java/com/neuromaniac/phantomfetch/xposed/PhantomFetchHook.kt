@@ -66,8 +66,13 @@ class PhantomFetchHook : XposedModule() {
     private val inSentinelInsert = ThreadLocal<Boolean>()
     private val openHelperField = AtomicReference<Field?>(null)
     @Volatile private var openHelperSearched = false
+    @Volatile private var currentProcessName: String = ""
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        currentProcessName = param.processName
+        if (currentProcessName.startsWith("${ChromeHookSpike.CHROME_PKG}:")) {
+            return
+        }
         log(Log.INFO, TAG, "Loaded in ${param.processName} (api=$apiVersion)")
     }
 
@@ -77,6 +82,12 @@ class PhantomFetchHook : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (param.packageName == ChromeHookSpike.CHROME_PKG) {
+            if (currentProcessName == ChromeHookSpike.CHROME_PKG) {
+                ChromeHookSpike.installBaseHooks(this, param.classLoader)
+            }
+            return
+        }
         if (param.packageName == "android") {
             ClipboardServiceHook.install(this, param.classLoader)
             return

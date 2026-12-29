@@ -666,9 +666,17 @@ fun DiagnosticsSheet(
             feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.accent) }
 
             SectionHeader("ЖУРНАЛ ХУКА")
+            val diagContext = LocalContext.current
             GroupedListContainer {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (hookEvents.isNotEmpty()) {
+                            TextButton(onClick = {
+                                val cm = diagContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("phantomfetch_log", hookEvents.joinToString("\n")))
+                                Toast.makeText(diagContext, "Журнал скопирован (${hookEvents.size})", Toast.LENGTH_SHORT).show()
+                            }) { Text("Копировать", color = c.accent) }
+                        }
                         TextButton(onClick = {
                             app.xposed.refreshStatus()
                             hookEvents = FetchBridgeProvider.getHookEvents(app)

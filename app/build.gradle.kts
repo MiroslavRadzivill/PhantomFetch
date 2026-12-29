@@ -23,8 +23,8 @@ android {
         applicationId = "com.neuromaniac.phantomfetch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "3.0.2"
+        versionCode = 17
+        versionName = "3.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

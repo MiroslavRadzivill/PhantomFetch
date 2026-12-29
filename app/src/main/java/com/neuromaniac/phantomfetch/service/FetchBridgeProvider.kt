@@ -42,10 +42,11 @@ class FetchBridgeProvider : ContentProvider() {
         val app = ctx.applicationContext as? PhantomFetchApp ?: return Bundle()
 
         val callerUid = Binder.getCallingUid()
-        val allowed = callerUid == android.os.Process.myUid() ||
+        val isTrustedCore = callerUid == android.os.Process.myUid() ||
             callerUid == android.os.Process.SYSTEM_UID ||
             ctx.packageManager.getPackagesForUid(callerUid)?.contains(DOWNLOAD_PROVIDER_PKG) == true
-        if (!allowed) {
+        val isVerifiedChrome = !isTrustedCore && isVerifiedChromeUid(ctx, callerUid)
+        if (!isTrustedCore && !(isVerifiedChrome && method == "record_hook_event")) {
             return Bundle().apply {
                 putBoolean("accepted", false)
                 putString("reason", "caller_denied:uid=$callerUid")
@@ -73,6 +74,26 @@ class FetchBridgeProvider : ContentProvider() {
             }
             else -> Bundle()
         }
+    }
+
+    private fun isVerifiedChromeUid(ctx: Context, uid: Int): Boolean {
+        val pkgs = ctx.packageManager.getPackagesForUid(uid) ?: return false
+        if (com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG !in pkgs) return false
+        val cached = verifiedChromeUid.get()
+        if (cached == uid) return true
+        val ok = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            runCatching {
+                ctx.packageManager.hasSigningCertificate(
+                    com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG,
+                    CHROME_CERT_SHA256,
+                    android.content.pm.PackageManager.CERT_INPUT_SHA256,
+                )
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (ok) verifiedChromeUid.set(uid)
+        return ok
     }
 
     private fun handleClipboardPrompt(app: PhantomFetchApp, extras: Bundle?): Bundle {
@@ -233,7 +254,13 @@ class FetchBridgeProvider : ContentProvider() {
         private const val PROMPT_NOTIF_ID = 4209
         private const val PREFS_DIAG = "phantomfetch_diag"
         private const val KEY_EVENTS = "hook_events"
-        private const val MAX_EVENTS = 12
+        private const val MAX_EVENTS = 40
+        private val verifiedChromeUid = java.util.concurrent.atomic.AtomicInteger(-1)
+        private val CHROME_CERT_SHA256: ByteArray =
+            "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
+                .chunked(2)
+                .map { it.toInt(16).toByte() }
+                .toByteArray()
 
         fun recordHookEvent(context: Context, message: String) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_DIAG, Context.MODE_PRIVATE)
