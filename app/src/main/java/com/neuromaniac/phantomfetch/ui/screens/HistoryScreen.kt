@@ -312,7 +312,7 @@ private fun SwipeableHistoryRow(
                 DisplayFormatters.fileIconAndTint(task.fileName, task.mimeType, task.url, c)
             }
             val sizeStr = DisplayFormatters.formatBytes(task.totalBytes.takeIf { it > 0L } ?: task.downloadedBytes)
-            val src = task.sourcePackage?.substringAfterLast('.')?.let { " • $it" }.orEmpty()
+            val src = task.sourcePackage?.substringAfterLast('.')?.replaceFirstChar { it.uppercase() }?.let { " • $it" }.orEmpty()
             val timeStr = DisplayFormatters.formatTimestamp(task.updatedAtMs)
 
             Row(

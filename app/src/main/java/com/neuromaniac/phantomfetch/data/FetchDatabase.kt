@@ -38,6 +38,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE canonicalUrl = :canonicalUrl AND status IN ('QUEUED', 'RUNNING', 'PAUSED', 'WAITING_NETWORK') LIMIT 1")
     suspend fun findActiveByCanonicalUrl(canonicalUrl: String): DownloadTaskEntity?
 
+    @Query("SELECT * FROM downloads WHERE publishedUri = :publishedUri LIMIT 1")
+    suspend fun findByPublishedUri(publishedUri: String): DownloadTaskEntity?
+
     @Query("SELECT * FROM downloads WHERE status = :status ORDER BY priority DESC, createdAtMs ASC")
     suspend fun getByStatus(status: DownloadStatus): List<DownloadTaskEntity>
 

@@ -113,11 +113,20 @@ object ChromeHookSpike {
         val args: Array<Any?>,
     )
 
+    private data class PublishedMeta(
+        val name: String,
+        val mime: String,
+        val origUrl: String,
+    )
+
     private val seenGuidStates = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val promptedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val completedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val pendingPrompts = ConcurrentHashMap<String, PendingPrompt>()
     private val pendingNamesByUrl = ConcurrentHashMap<String, String>()
+    private val pendingPublishedByUri = ConcurrentHashMap<String, PublishedMeta>()
+    private val bytesTotalByUrl = ConcurrentHashMap<String, Long>()
+    private val adoptedUris = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val openDialogs = ConcurrentHashMap<String, OpenDialog>()
     private val deferredDownloadDialogs = java.util.concurrent.ConcurrentLinkedQueue<DeferredDialog>()
     private val promptInFlightUntilMs = AtomicLong(0L)
@@ -335,6 +344,7 @@ object ChromeHookSpike {
                 if (args.size >= 22) {
                     val guid = args[0] as? String ?: ""
                     val fileName = args[1] as? String ?: ""
+                    val filePath = args[2] as? String ?: ""
                     val urlStr = extractGurl(module, args[3])
                     val mime = args[4] as? String ?: ""
                     val bytesRec = args[5] as? Long ?: -1L
@@ -345,6 +355,12 @@ object ChromeHookSpike {
                     val origStr = extractGurl(module, args[14])
                     val refStr = extractGurl(module, args[15])
                     val isTransient = args[21] as? Boolean ?: false
+
+                    if (bytesTot > 0L) {
+                        if (bytesTotalByUrl.size > 64) bytesTotalByUrl.clear()
+                        if (urlStr.isNotBlank()) bytesTotalByUrl[urlStr] = bytesTot
+                        if (origStr.isNotBlank()) bytesTotalByUrl[origStr] = bytesTot
+                    }
 
                     val dedupKey = "$guid:$state:$isPaused:$isTransient"
                     if (seenGuidStates.size > 300) seenGuidStates.clear()
@@ -363,6 +379,20 @@ object ChromeHookSpike {
                             if (completedGuids.size > 200) completedGuids.clear()
                             completedGuids.add(guid)
                             dismissCompletedDialog(module, guid)
+                            // Enrich byte size / filename ONLY on rows already adopted via publishDownload
+                            // (never inserts replayed history items on Chrome startup).
+                            if (!isIncognito && !isTransient &&
+                                filePath.startsWith("content://media/external/downloads/") &&
+                                bytesRec > 0L && filePath in adoptedUris
+                            ) {
+                                adoptChromeDownload(
+                                    module = module,
+                                    contentUri = filePath,
+                                    meta = PublishedMeta(fileName, mime, urlStr.ifBlank { origStr }),
+                                    bytesTotal = bytesRec,
+                                    updateOnly = true,
+                                )
+                            }
                         }
                     }
 
@@ -404,7 +434,13 @@ object ChromeHookSpike {
             try {
                 val a = chain.args
                 val name = a.getOrNull(0) as? String ?: ""
+                val mime = a.getOrNull(1) as? String ?: ""
                 val orig = a.getOrNull(2) as? String ?: ""
+                val uriStr = res?.toString().orEmpty()
+                if (uriStr.startsWith("content://media/external/downloads/")) {
+                    if (pendingPublishedByUri.size > 64) pendingPublishedByUri.clear()
+                    pendingPublishedByUri[uriStr] = PublishedMeta(name = name, mime = mime, origUrl = orig)
+                }
                 if (name.isNotBlank() && orig.isNotBlank()) {
                     if (pendingNamesByUrl.size > 64) pendingNamesByUrl.clear()
                     pendingNamesByUrl[orig] = name
@@ -446,7 +482,18 @@ object ChromeHookSpike {
         }
         hookAllByName(module, splitCl, DOWNLOAD_COLLECTION, "publishDownload") { _, chain ->
             val res = chain.proceed()
-            emit(module, "chrome publish=${short(res?.toString().orEmpty(), 42)}")
+            try {
+                val intermediateUri = chain.args.getOrNull(0)?.toString().orEmpty()
+                val finalUri = res?.toString().orEmpty()
+                if (finalUri.startsWith("content://media/external/downloads/")) {
+                    val meta = pendingPublishedByUri.remove(intermediateUri) ?: pendingPublishedByUri.remove(finalUri)
+                    val knownBytes = meta?.let { bytesTotalByUrl[it.origUrl] } ?: -1L
+                    adoptChromeDownload(module, finalUri, meta, bytesTotal = knownBytes, updateOnly = false)
+                } else {
+                    emit(module, "chrome publish=${short(finalUri, 42)}")
+                }
+            } catch (_: Throwable) {
+            }
             res
         }
 
@@ -966,6 +1013,52 @@ object ChromeHookSpike {
         return ok
     }
 
+    private fun adoptChromeDownload(
+        module: XposedModule,
+        contentUri: String,
+        meta: PublishedMeta?,
+        bytesTotal: Long,
+        updateOnly: Boolean,
+    ) {
+        if (!updateOnly) {
+            if (adoptedUris.size > 200) adoptedUris.clear()
+            if (!adoptedUris.add(contentUri)) return
+        }
+        asyncPool.submit {
+            val resolver = resolverRef.get() ?: return@submit
+            if (!updateOnly && System.currentTimeMillis() - cachedConfigAtMs.get() > CONFIG_TTL_MS) {
+                refreshConfigNow(module)
+            }
+            if (!cachedConfig.get().chromeAdoptEnabled) return@submit
+            val resp = runCatching {
+                resolver.call(
+                    BRIDGE_URI,
+                    "adopt_chrome_download",
+                    null,
+                    Bundle().apply {
+                        putString("content_uri", contentUri)
+                        putString("title", meta?.name.orEmpty())
+                        putString("mime_type", meta?.mime.orEmpty())
+                        putString("url", meta?.origUrl.orEmpty())
+                        putLong("bytes_total", bytesTotal)
+                        putBoolean("update_only", updateOnly)
+                    },
+                )
+            }.getOrNull()
+            if (!updateOnly) {
+                val adopted = resp?.getBoolean("adopted", false) == true
+                val name = resp?.getString("file_name").orEmpty().ifBlank { meta?.name.orEmpty() }
+                val bytes = resp?.getLong("bytes", -1L) ?: -1L
+                val reason = resp?.getString("reason").orEmpty()
+                if (adopted) {
+                    emit(module, "chrome adopted name=${short(name, 28)} b=$bytes")
+                } else {
+                    emit(module, "chrome adopt_skip=$reason uri=${short(contentUri, 38)}")
+                }
+            }
+        }
+    }
+
     private fun refreshConfigNow(module: XposedModule) {
         val resolver = resolverRef.get() ?: return
         runCatching {
@@ -974,6 +1067,7 @@ object ChromeHookSpike {
                 ChromeInterceptPolicy.ChromeConfig(
                     interceptEnabled = b.getBoolean("enabled", false),
                     chromeEnabled = b.getBoolean("chrome_enabled", false),
+                    chromeAdoptEnabled = b.getBoolean("chrome_adopt_enabled", true),
                     pauseUntilMs = b.getLong("pause_until_ms", 0L),
                     minSizeBytes = b.getLong("min_size_bytes", 128L * 1024L),
                 ),

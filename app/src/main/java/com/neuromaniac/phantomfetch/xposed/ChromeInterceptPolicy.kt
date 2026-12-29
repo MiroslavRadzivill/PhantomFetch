@@ -14,6 +14,7 @@ object ChromeInterceptPolicy {
     data class ChromeConfig(
         val interceptEnabled: Boolean = false,
         val chromeEnabled: Boolean = false,
+        val chromeAdoptEnabled: Boolean = false,
         val pauseUntilMs: Long = 0L,
         val minSizeBytes: Long = 128L * 1024L,
     )

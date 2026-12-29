@@ -198,7 +198,9 @@ class DownloadService : Service() {
                             Aria2Engine.remove(this@DownloadService, taskId)
                             YtDlpEngine.cancel(taskId)
                             if (deleteFiles && task != null) {
-                                runCatching { File(task.partPath).parentFile?.deleteRecursively() }
+                                if (task.partPath.isNotBlank()) {
+                                    runCatching { File(task.partPath).parentFile?.deleteRecursively() }
+                                }
                                 task.publishedUri?.let { uriStr ->
                                     runCatching {
                                         contentResolver.delete(android.net.Uri.parse(uriStr), null, null)

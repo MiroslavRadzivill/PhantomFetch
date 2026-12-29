@@ -112,6 +112,16 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
+                        title = "Добавлять загрузки Chrome в историю",
+                        subtitle = "Картинки, blob-видео, POST и файлы после 401/403",
+                        checked = cfg.chromeAdoptEnabled,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            app.prefs.update { s -> s.copy(chromeAdoptEnabled = it) }
+                        },
+                    )
+                    GroupHairline()
+                    SwitchRow(
                         title = "Пауза перехвата на 10 минут",
                         subtitle = if (isPaused10m) "Сейчас приостановлен" else "Временно отдавать файлы системе",
                         checked = isPaused10m,

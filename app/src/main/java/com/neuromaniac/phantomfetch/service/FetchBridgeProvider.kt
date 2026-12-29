@@ -51,7 +51,8 @@ class FetchBridgeProvider : ContentProvider() {
                 method == "record_chrome_meta" ||
                 method == "get_config" ||
                 method == "enqueue" ||
-                method == "get_task_state"
+                method == "get_task_state" ||
+                method == "adopt_chrome_download"
             )
         if (!isTrustedCore && !chromeAllowed) {
             return Bundle().apply {
@@ -66,6 +67,7 @@ class FetchBridgeProvider : ContentProvider() {
                 Bundle().apply {
                     putBoolean("enabled", cfg.interceptEnabled)
                     putBoolean("chrome_enabled", cfg.chromeInterceptEnabled)
+                    putBoolean("chrome_adopt_enabled", cfg.chromeAdoptEnabled)
                     putLong("pause_until_ms", cfg.pauseInterceptUntilMs)
                     putLong("min_size_bytes", cfg.minSizeBytes)
                     putStringArrayList("extra_blacklist", ArrayList(cfg.extraBlacklist))
@@ -85,6 +87,7 @@ class FetchBridgeProvider : ContentProvider() {
                 extras = extras,
                 restrictToSourcePkg = if (isVerifiedChrome) com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG else null,
             )
+            "adopt_chrome_download" -> handleAdoptChromeDownload(app, extras)
             "clipboard_prompt" -> handleClipboardPrompt(app, extras)
             "record_hook_event" -> {
                 val msg = extras?.getString("msg")?.takeIf { it.isNotBlank() }
@@ -318,6 +321,125 @@ class FetchBridgeProvider : ContentProvider() {
             putLong("downloaded_bytes", task.downloadedBytes)
             putString("error_message", task.errorMessage.orEmpty())
             putBoolean("fallback_to_chrome", shouldFallback)
+        }
+    }
+
+    private fun handleAdoptChromeDownload(app: PhantomFetchApp, extras: Bundle?): Bundle {
+        if (!app.prefs.current().chromeAdoptEnabled) {
+            return Bundle().apply {
+                putBoolean("adopted", false)
+                putString("reason", "adopt_off")
+            }
+        }
+        val contentUri = extras?.getString("content_uri")?.trim().orEmpty()
+        if (!contentUri.startsWith("content://media/external/downloads/")) {
+            return Bundle().apply {
+                putBoolean("adopted", false)
+                putString("reason", "invalid_uri")
+            }
+        }
+        val updateOnly = extras?.getBoolean("update_only", false) == true
+        val rawTitle = extras?.getString("title")?.trim().orEmpty()
+        val rawMime = extras?.getString("mime_type")?.trim()?.takeIf { it.isNotBlank() }
+        val rawUrl = extras?.getString("url")?.trim().orEmpty()
+        val incomingBytes = extras?.getLong("bytes_total", -1L) ?: -1L
+
+        return runCatching {
+            val dao = app.db.downloadDao()
+            val existing = runBlocking { dao.findByPublishedUri(contentUri) }
+            if (existing != null) {
+                val bestBytes = if (existing.totalBytes <= 0L && incomingBytes > 0L) incomingBytes else existing.totalBytes
+                val bestName = if (existing.fileName.startsWith("download_") && rawTitle.isNotBlank()) rawTitle else existing.fileName
+                if (bestBytes != existing.totalBytes || bestName != existing.fileName) {
+                    runBlocking {
+                        dao.upsert(
+                            existing.copy(
+                                fileName = bestName,
+                                totalBytes = bestBytes,
+                                downloadedBytes = if (bestBytes > 0L) bestBytes else existing.downloadedBytes,
+                                updatedAtMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+                return Bundle().apply {
+                    putBoolean("adopted", false)
+                    putString("reason", if (updateOnly) "enriched" else "duplicate_uri")
+                }
+            }
+            if (updateOnly) {
+                return Bundle().apply {
+                    putBoolean("adopted", false)
+                    putString("reason", "not_found_update_only")
+                }
+            }
+
+            // Enrich from MediaStore when Scoped Storage permits reading Chrome's row.
+            var resolvedName = rawTitle
+            var resolvedSize = incomingBytes
+            var resolvedMime = rawMime
+            runCatching {
+                val parsed = Uri.parse(contentUri)
+                if (resolvedMime == null) {
+                    resolvedMime = app.contentResolver.getType(parsed)?.takeIf { it.isNotBlank() }
+                }
+                app.contentResolver.query(
+                    parsed,
+                    arrayOf(
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                        android.provider.OpenableColumns.SIZE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cur ->
+                    if (cur.moveToFirst()) {
+                        val nIdx = cur.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        val sIdx = cur.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (nIdx >= 0) {
+                            cur.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { resolvedName = it }
+                        }
+                        if (sIdx >= 0 && !cur.isNull(sIdx)) {
+                            val sz = cur.getLong(sIdx)
+                            if (sz > 0L) resolvedSize = sz
+                        }
+                    }
+                }
+            }
+
+            val safeUrl = rawUrl.ifBlank { contentUri }
+            val fileName = FilenameSanitizer.sanitize(resolvedName.ifBlank { null }, safeUrl, resolvedMime)
+            val subDir = classifySubDir(fileName, resolvedMime)
+            val now = System.currentTimeMillis()
+            val entity = DownloadTaskEntity(
+                id = UUID.randomUUID().toString(),
+                url = safeUrl,
+                originalUrl = safeUrl,
+                canonicalUrl = canonicalizeUrl(safeUrl),
+                fileName = fileName,
+                mimeType = resolvedMime,
+                sourcePackage = com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG,
+                subDir = subDir,
+                partPath = "",
+                publishedUri = contentUri,
+                totalBytes = resolvedSize,
+                downloadedBytes = resolvedSize.coerceAtLeast(0L),
+                status = DownloadStatus.COMPLETED,
+                isFromIntercept = false,
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+            runBlocking { dao.upsert(entity) }
+            Bundle().apply {
+                putBoolean("adopted", true)
+                putString("file_name", fileName)
+                putLong("bytes", resolvedSize)
+            }
+        }.getOrElse { err ->
+            Bundle().apply {
+                putBoolean("adopted", false)
+                putString("reason", "err:${err.javaClass.simpleName}")
+            }
         }
     }
 
