@@ -59,9 +59,19 @@ object HlsDownloader {
     ): File {
         outputDir.mkdirs()
         val initialText = fetchText(playlistUrl, headers, client)
+        val hasExternalAudio = initialText.lines().any { line ->
+            val t = line.trim()
+            t.startsWith("#EXT-X-MEDIA:") && t.contains("TYPE=AUDIO") && t.contains("URI=")
+        }
         val variants = parseMasterVariants(initialText, playlistUrl)
         val mediaUrl = variants.firstOrNull()?.url ?: playlistUrl
         val mediaText = if (mediaUrl == playlistUrl) initialText else fetchText(mediaUrl, headers, client)
+        if (mediaText.lines().any { it.trim().startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") }) {
+            throw IOException("HLS поток зашифрован (AES-128/DRM) — fallback не поддерживается")
+        }
+        if (hasExternalAudio && variants.isNotEmpty()) {
+            throw IOException("HLS поток с отдельной аудиодорожкой — прямой fallback даст видео без звука")
+        }
         val segments = parseSegments(mediaText, mediaUrl)
         if (segments.isEmpty()) throw IOException("HLS плейлист пуст")
 

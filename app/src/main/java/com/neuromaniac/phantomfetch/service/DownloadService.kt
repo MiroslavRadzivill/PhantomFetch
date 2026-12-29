@@ -368,20 +368,60 @@ class DownloadService : Service() {
 
             val aria2OutDir = File(File(task.partPath).parentFile, "aria2").apply { mkdirs() }
             val completedFiles: List<File> = if (Aria2Engine.isAvailable && Aria2Engine.supportsUrl(task.url)) {
-                Aria2Engine.download(
-                    context = this,
-                    task = task,
-                    headers = downloader.parseHeaders(task.headersJson),
-                    outputDir = aria2OutDir,
-                    maxThreads = app.prefs.current().maxThreadsPerFile,
-                    cancelled = cancelled,
-                    onProgress = { downloaded, total, speed, hint ->
-                        if (cancelled.get() || task.id in canceledIds) return@download
-                        app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
-                        val label = if (hint != null) "${task.fileName} ($hint)" else task.fileName
-                        notifyProgress(task.id, label, downloaded, total, speed)
-                    },
-                )
+                try {
+                    Aria2Engine.download(
+                        context = this,
+                        task = task,
+                        headers = downloader.parseHeaders(task.headersJson),
+                        outputDir = aria2OutDir,
+                        maxThreads = app.prefs.current().maxThreadsPerFile,
+                        cancelled = cancelled,
+                        onProgress = { downloaded, total, speed, hint ->
+                            if (cancelled.get() || task.id in canceledIds) return@download
+                            app.db.downloadDao().updateProgress(task.id, downloaded, total, speed)
+                            val label = if (hint != null) "${task.fileName} ($hint)" else task.fileName
+                            notifyProgress(task.id, label, downloaded, total, speed)
+                        },
+                    )
+                } catch (err: IllegalStateException) {
+                    val isHls = task.isHls || HlsDownloader.isHlsUrl(task.url)
+                    val msg = err.message.orEmpty().lowercase()
+                    val isAmbiguous = msg.contains("ambiguous identities") ||
+                        (msg.contains("ambiguous") && msg.contains("representation"))
+                    if (!isHls || !isAmbiguous) throw err
+                    Aria2Engine.remove(this, task.id)
+                    val segDir = File(File(task.partPath).parentFile, "hls_segs")
+                    val baseName = task.fileName
+                        .removeSuffix(".m3u8")
+                        .removeSuffix(".mp4")
+                        .removeSuffix(".ts")
+                        .ifBlank { "video" }
+                    val outTs = File(File(task.partPath).parentFile, "$baseName.ts")
+                    task = task.copy(fileName = outTs.name, mimeType = "video/mp2t", subDir = "Video")
+                    app.db.downloadDao().upsert(task)
+                    var lastBytes = 0L
+                    var lastAt = System.currentTimeMillis()
+                    listOf(
+                        HlsDownloader.download(
+                            playlistUrl = task.url,
+                            headers = downloader.parseHeaders(task.headersJson),
+                            outputDir = segDir,
+                            outputFile = outTs,
+                            client = httpClient,
+                            cancelled = cancelled,
+                            onProgress = { bytes, done, total ->
+                                val nowMs = System.currentTimeMillis()
+                                val dt = (nowMs - lastAt).coerceAtLeast(1L)
+                                val spd = if (bytes > lastBytes) ((bytes - lastBytes) * 1000L) / dt else 0L
+                                lastBytes = bytes
+                                lastAt = nowMs
+                                val syntheticTotal = if (done > 0) (bytes * total) / done else -1L
+                                scope.launch { app.db.downloadDao().updateProgress(task.id, bytes, syntheticTotal, spd) }
+                                notifyProgress(task.id, "${task.fileName} ($done/$total)", bytes, syntheticTotal, spd)
+                            },
+                        ),
+                    )
+                }
             } else if (task.useYtDlp && YtDlpEngine.isAvailable) {
                 val outDir = File(File(task.partPath).parentFile, "ytdlp").apply { mkdirs() }
                 val res = YtDlpEngine.download(
@@ -403,7 +443,12 @@ class DownloadService : Service() {
                 listOf(produced)
             } else if (task.isHls || HlsDownloader.isHlsUrl(task.url)) {
                 val segDir = File(File(task.partPath).parentFile, "hls_segs")
-                val outTs = File(File(task.partPath).parentFile, "${task.fileName}.ts")
+                val baseName = task.fileName
+                    .removeSuffix(".m3u8")
+                    .removeSuffix(".mp4")
+                    .removeSuffix(".ts")
+                    .ifBlank { "video" }
+                val outTs = File(File(task.partPath).parentFile, "$baseName.ts")
                 listOf(
                     HlsDownloader.download(
                         playlistUrl = task.url,
