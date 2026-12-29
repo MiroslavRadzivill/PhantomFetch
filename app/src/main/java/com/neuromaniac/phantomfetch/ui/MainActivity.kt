@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.neuromaniac.phantomfetch.PhantomFetchApp
 import com.neuromaniac.phantomfetch.data.DownloadStatus
 import com.neuromaniac.phantomfetch.data.DownloadTaskEntity
@@ -377,31 +378,28 @@ private fun PhantomFetchShell(
     var detailTaskId by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     var hotSwapTarget by remember { mutableStateOf<DownloadTaskEntity?>(null) }
-    var aria2Version by remember { mutableStateOf<String?>(null) }
+    var aria2Version by remember { mutableStateOf(Aria2Engine.cachedVersion()) }
     var topBarHeightDp by remember { mutableStateOf(88.dp) }
 
     val speedHistory = remember { mutableStateListOf<Long>() }
 
-    LaunchedEffect(Unit) {
-        if (Aria2Engine.isAvailable) {
-            aria2Version = withContext(Dispatchers.IO) { Aria2Engine.version(app) }
-        }
-    }
-
     val activeCount = queue.count { it.status == DownloadStatus.RUNNING }
     val totalSpeed = queue.sumOf { if (it.status == DownloadStatus.RUNNING) it.speedBps else 0L }
     val latestSpeed by androidx.compose.runtime.rememberUpdatedState(totalSpeed)
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-    // Maintain a smooth 48-sample ring buffer for the live sparkline.
-    LaunchedEffect(activeCount) {
+    // Sample sparkline ONLY while UI is visible (STARTED) and a download is active.
+    LaunchedEffect(activeCount, lifecycleOwner) {
         if (activeCount == 0) {
             speedHistory.clear()
             return@LaunchedEffect
         }
-        while (true) {
-            speedHistory.add(latestSpeed)
-            if (speedHistory.size > 48) speedHistory.removeAt(0)
-            delay(1_000L)
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                speedHistory.add(latestSpeed)
+                if (speedHistory.size > 48) speedHistory.removeAt(0)
+                delay(1_000L)
+            }
         }
     }
 

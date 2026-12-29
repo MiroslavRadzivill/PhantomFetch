@@ -11,26 +11,35 @@ import android.os.BatteryManager
 import com.neuromaniac.phantomfetch.PhantomFetchApp
 import com.neuromaniac.phantomfetch.data.NetworkPolicy
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
 /**
  * Monitors connectivity and charging transitions to drive WAITING_NETWORK auto-pause/resume.
+ * Never wakes DownloadService when the queue has no matching tasks or when allowance did not change.
  */
 class NetworkWatchdog(private val app: PhantomFetchApp) {
     private val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var started = false
+    @Volatile private var lastAllowed: Boolean? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = evaluateNow()
-        override fun onLost(network: Network) = evaluateNow()
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = evaluateNow()
+        override fun onAvailable(network: Network) = evaluateNow(force = false)
+        override fun onLost(network: Network) = evaluateNow(force = false)
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = evaluateNow(force = false)
     }
 
     private val powerReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = evaluateNow()
+        override fun onReceive(context: Context?, intent: Intent?) = evaluateNow(force = false)
     }
 
     fun start() {
         if (started) return
         started = true
+        lastAllowed = runCatching { isAllowedNow() }.getOrNull()
         runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -65,8 +74,24 @@ class NetworkWatchdog(private val app: PhantomFetchApp) {
         return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     }
 
-    fun evaluateNow() {
-        val action = if (isAllowedNow()) DownloadService.ACTION_RESUME_WAITING else DownloadService.ACTION_POLICY_BLOCKED
-        DownloadService.start(app, action)
+    fun evaluateNow(force: Boolean = true) {
+        val allowed = isAllowedNow()
+        val prev = lastAllowed
+        lastAllowed = allowed
+        if (!force && prev == allowed) return
+
+        scope.launch {
+            val dao = app.db.downloadDao()
+            if (allowed) {
+                if (!app.prefs.current().autoResumeOnNetwork) return@launch
+                if (dao.countWaitingNetwork() > 0) {
+                    DownloadService.start(app, DownloadService.ACTION_RESUME_WAITING)
+                }
+            } else {
+                if (dao.countRunningOrQueued() > 0) {
+                    DownloadService.start(app, DownloadService.ACTION_POLICY_BLOCKED)
+                }
+            }
+        }
     }
 }

@@ -72,9 +72,9 @@ fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     val isPaused10m = cfg.isInterceptPaused()
 
-    val diagHealthy = xposedStatus.connected && xposedStatus.downloadProviderInScope && (!BuildConfig.HAS_ARIA2 || aria2Version != null)
+    val diagHealthy = xposedStatus.connected && xposedStatus.downloadProviderInScope
     val diagSummary = when {
-        diagHealthy -> if (aria2Version != null) "Всё работает • aria2 $aria2Version" else "Всё работает"
+        diagHealthy -> if (aria2Version != null) "Всё работает • aria2 $aria2Version" else "Всё работает • aria2 спит"
         !xposedStatus.connected -> "LSPosed не подключён"
         !xposedStatus.downloadProviderInScope -> "Нужен скоуп Загрузок"
         else -> "Требуется проверка"

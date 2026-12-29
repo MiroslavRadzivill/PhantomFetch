@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 object Aria2Engine {
     const val isAvailable: Boolean = false
 
+    fun cachedVersion(): String? = null
+
     fun version(context: Context): String? = null
 
     fun supportsUrl(url: String): Boolean = false

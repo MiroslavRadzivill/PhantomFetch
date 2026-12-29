@@ -44,6 +44,12 @@ interface DownloadDao {
     @Query("SELECT COUNT(*) FROM downloads WHERE status = 'RUNNING'")
     suspend fun countRunning(): Int
 
+    @Query("SELECT COUNT(*) FROM downloads WHERE status = 'WAITING_NETWORK'")
+    suspend fun countWaitingNetwork(): Int
+
+    @Query("SELECT COUNT(*) FROM downloads WHERE status IN ('RUNNING', 'QUEUED')")
+    suspend fun countRunningOrQueued(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: DownloadTaskEntity)
 

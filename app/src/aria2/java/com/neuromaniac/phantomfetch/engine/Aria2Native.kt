@@ -91,6 +91,8 @@ internal object Aria2Native {
         }
     }
 
+    fun cachedVersionOrNull(): String? = cachedVersion
+
     fun version(context: Context): String? {
         if (cachedVersion != null) return cachedVersion
         if (ensureReady(context)) return cachedVersion

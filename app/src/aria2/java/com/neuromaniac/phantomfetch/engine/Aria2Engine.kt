@@ -48,7 +48,9 @@ data class TaskLiveDetails(
 object Aria2Engine {
     const val isAvailable: Boolean = true
     private const val PREFS_GIDS = "aria2_gid_map"
-    private const val POLL_MS = 600L
+    private const val POLL_MS = 1_000L
+
+    fun cachedVersion(): String? = Aria2Native.cachedVersionOrNull()
 
     fun version(context: Context): String? = Aria2Native.version(context)
 
@@ -144,6 +146,10 @@ object Aria2Engine {
 
         var currentGid: String = gid
         var prevCompleted = task.downloadedBytes.coerceAtLeast(0L)
+        var lastEmitCompleted = -1L
+        var lastEmitTotal = -1L
+        var lastEmitSpeed = -1L
+        var lastEmitHint: String? = null
         while (true) {
             if (cancelled.get()) {
                 runCatching { Aria2Native.call("aria2.pause", JSONArray().put(currentGid)) }
@@ -195,8 +201,17 @@ object Aria2Engine {
             if (cancelled.get()) {
                 throw CancellationException("Cancelled")
             }
-            if (total > 0L || completed > 0L || speed > 0L || isChecking) {
-                onProgress(completed, if (total > 0L) total else task.totalBytes, speed, hint)
+            val effectiveTotal = if (total > 0L) total else task.totalBytes
+            val changed = completed != lastEmitCompleted ||
+                effectiveTotal != lastEmitTotal ||
+                speed != lastEmitSpeed ||
+                hint != lastEmitHint
+            if (changed && (total > 0L || completed > 0L || speed > 0L || isChecking)) {
+                lastEmitCompleted = completed
+                lastEmitTotal = effectiveTotal
+                lastEmitSpeed = speed
+                lastEmitHint = hint
+                onProgress(completed, effectiveTotal, speed, hint)
             }
 
             when (status) {

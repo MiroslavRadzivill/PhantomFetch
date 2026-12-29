@@ -74,9 +74,6 @@ class DownloadService : Service() {
         createChannels()
         // Recover only tasks left in RUNNING from a previous dead process (never touch live activeJobs!).
         scope.launch {
-            if (Aria2Engine.isAvailable) {
-                Aria2Engine.ensureReady(this@DownloadService, app.prefs.current().maxThreadsPerFile)
-            }
             var needSchedule = false
             queueMutex.withLock {
                 val stuck = app.db.downloadDao().getByStatus(DownloadStatus.RUNNING)
