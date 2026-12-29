@@ -808,7 +808,8 @@ private fun formatEta(downloaded: Long, total: Long, speedBps: Long): String? {
     val sec = ((total - downloaded) / speedBps).coerceAtLeast(1L)
     return when {
         sec < 60L -> "${sec}с"
-        sec < 3600L -> "${sec / 60L}м ${sec % 60L}с"
+        sec < 600L -> "${sec / 60L}м ${sec % 60L}с"
+        sec < 3600L -> "${sec / 60L}м"
         else -> "${sec / 3600L}ч ${(sec % 3600L) / 60L}м"
     }
 }
@@ -912,7 +913,14 @@ private fun QueueCard(
                         if (task.speedBps > 0L) append(" • ${DownloadService.formatBytes(task.speedBps)}/с")
                         if (eta != null) append(" • ~$eta")
                     }
-                    Text(sizeLine, color = FetchPalette.TextSecondary, fontSize = 12.sp)
+                    Text(
+                        text = sizeLine,
+                        color = FetchPalette.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                    )
                     Text(
                         statusText,
                         color = statusColor,

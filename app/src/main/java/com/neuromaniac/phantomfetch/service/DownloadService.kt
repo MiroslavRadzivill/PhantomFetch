@@ -128,17 +128,21 @@ class DownloadService : Service() {
                 if (fgOwnerTaskId == taskId) fgOwnerTaskId = null
                 notifManager.cancel(taskId.hashCode())
                 scope.launch {
-                    queueMutex.withLock {
+                    val pausedTask = queueMutex.withLock {
                         app.db.downloadDao().updateStatus(taskId, DownloadStatus.PAUSED)
                         Aria2Engine.pause(this@DownloadService, taskId)
                         YtDlpEngine.cancel(taskId)
-                        notifManager.cancel(taskId.hashCode())
+                        app.db.downloadDao().getById(taskId)
+                    }
+                    if (pausedTask != null && pausedTask.id !in canceledIds) {
+                        notifyPaused(pausedTask)
                     }
                     scheduleQueue()
                 }
             }
             ACTION_RESUME_TASK, ACTION_FORCE_START -> if (taskId != null) {
                 canceledIds.remove(taskId)
+                notifManager.cancel(taskId.hashCode())
                 val force = action == ACTION_FORCE_START
                 if (activeJobs.isEmpty()) {
                     startForegroundCompat("Подготовка загрузки...")
@@ -561,6 +565,27 @@ class DownloadService : Service() {
             .setContentIntent(openAppIntent())
             .setSilent(true)
             .addAction(0, "Скачать сейчас", forcePi)
+            .build()
+        notifManager.notify(task.id.hashCode(), notif)
+    }
+
+    private fun notifyPaused(task: DownloadTaskEntity) {
+        val resumePi = actionPendingIntent(task.id, ACTION_RESUME_TASK, 5)
+        val cancelPi = actionPendingIntent(task.id, ACTION_CANCEL_TASK, 2)
+        val progressText = if (task.totalBytes > 0L) {
+            "${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}"
+        } else {
+            formatBytes(task.downloadedBytes)
+        }
+        val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.ic_media_pause)
+            .setContentTitle("На паузе: ${task.fileName}")
+            .setContentText(progressText)
+            .setContentIntent(openAppIntent())
+            .setOngoing(false)
+            .setSilent(true)
+            .addAction(0, "Продолжить", resumePi)
+            .addAction(0, "Отмена", cancelPi)
             .build()
         notifManager.notify(task.id.hashCode(), notif)
     }
