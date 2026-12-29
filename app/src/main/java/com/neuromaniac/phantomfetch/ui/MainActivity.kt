@@ -298,8 +298,14 @@ class MainActivity : ComponentActivity() {
 
     private fun openPublished(uriStr: String, mime: String?) {
         runCatching {
+            val uri = Uri.parse(uriStr)
+            val resolvedMime = when {
+                mime != null && mime.isNotBlank() && mime != "application/octet-stream" -> mime
+                uriStr.endsWith(".apk", true) -> "application/vnd.android.package-archive"
+                else -> contentResolver.getType(uri) ?: "*/*"
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(uriStr), mime ?: "*/*")
+                setDataAndType(uri, resolvedMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(intent)

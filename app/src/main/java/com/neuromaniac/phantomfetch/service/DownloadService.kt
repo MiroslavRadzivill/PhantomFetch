@@ -494,7 +494,7 @@ class DownloadService : Service() {
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
-            notifyCompleted(current.id, sanitizedName)
+            notifyCompleted(current.id, sanitizedName, publishedUri, current.mimeType)
         } catch (_: CancellationException) {
             // Pause/cancel handler updates status.
         } catch (net: NetworkLostException) {
@@ -649,17 +649,73 @@ class DownloadService : Service() {
         notifManager.notify(targetNotifId, notif)
     }
 
-    private fun notifyCompleted(id: String, name: String) {
+    private fun resolveMimeType(fileName: String, rawMime: String?): String {
+        if (fileName.endsWith(".apk", ignoreCase = true)) {
+            return "application/vnd.android.package-archive"
+        }
+        val clean = rawMime?.trim()?.takeIf { it.isNotEmpty() && it != "application/octet-stream" }
+        if (clean != null) return clean
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isNotEmpty()) {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        }
+        return "*/*"
+    }
+
+    private fun notifyCompleted(
+        id: String,
+        name: String,
+        publishedUri: android.net.Uri? = null,
+        mimeType: String? = null,
+    ) {
         val cleanName = DisplayFormatters.humanize(name).title
-        val notif = NotificationCompat.Builder(this, CHANNEL_DONE)
+        val resolvedMime = resolveMimeType(name, mimeType)
+        val openPi = if (publishedUri != null) {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(publishedUri, resolvedMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            PendingIntent.getActivity(
+                this,
+                (id.hashCode() * 31) + 11,
+                viewIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            openAppIntent()
+        }
+        val sharePi = if (publishedUri != null) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = resolvedMime
+                putExtra(Intent.EXTRA_STREAM, publishedUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Поделиться").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            PendingIntent.getActivity(
+                this,
+                (id.hashCode() * 31) + 12,
+                chooser,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            null
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_notif_fetch)
             .setColor(0xFF34D399.toInt())
             .setContentTitle("Скачано")
             .setContentText(cleanName)
-            .setContentIntent(openAppIntent())
+            .setContentIntent(openPi)
             .setAutoCancel(true)
-            .build()
-        notifManager.notify(taskNotifId(id), notif)
+        if (publishedUri != null) {
+            builder.addAction(0, if (resolvedMime == "application/vnd.android.package-archive") "Установить" else "Открыть", openPi)
+            if (sharePi != null) {
+                builder.addAction(0, "Поделиться", sharePi)
+            }
+        }
+        notifManager.notify(taskNotifId(id), builder.build())
     }
 
     private fun actionPendingIntent(
