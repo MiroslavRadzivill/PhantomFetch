@@ -174,7 +174,7 @@ class PhantomFetchHook : XposedModule() {
             val displayTitle = intercept.title
                 ?: intercept.uri.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
             val sentinelValues = ContentValues(values).apply {
-                // Strip request/auth headers & file paths so DownloadProvider never touches network or storage.
+                // Strip request/auth headers, file paths, and non-public columns rejected by checkInsertPermissions().
                 val toRemove = keySet().filter {
                     it.startsWith("http_header_") ||
                         it == "cookiedata" ||
@@ -183,7 +183,8 @@ class PhantomFetchHook : XposedModule() {
                         it == "hint" ||
                         it == "_data" ||
                         it == "local_filename" ||
-                        it == "etag"
+                        it == "etag" ||
+                        it == "_display_name"
                 }
                 toRemove.forEach { remove(it) }
                 put("uri", DownloadInterceptPolicy.SENTINEL_URI)
@@ -194,9 +195,7 @@ class PhantomFetchHook : XposedModule() {
                 if (!containsKey("visibility")) {
                     put("visibility", 0)
                 }
-                put("is_visible_in_downloads_ui", 0)
                 put("title", displayTitle)
-                put("_display_name", displayTitle)
                 if (!intercept.mimeType.isNullOrBlank()) {
                     put("mimetype", intercept.mimeType)
                 }
@@ -205,6 +204,19 @@ class PhantomFetchHook : XposedModule() {
             var sentinelErr: String? = null
             val sentinelResult = try {
                 chain.proceed(arrayOf(originalUri, sentinelValues))
+            } catch (t: SecurityException) {
+                if (t.message?.contains("status", ignoreCase = true) == true) {
+                    sentinelValues.remove("status")
+                    try {
+                        chain.proceed(arrayOf(originalUri, sentinelValues))
+                    } catch (t2: Throwable) {
+                        sentinelErr = "${t2.javaClass.simpleName}: ${t2.message ?: ""}".trim()
+                        null
+                    }
+                } else {
+                    sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
+                    null
+                }
             } catch (t: Throwable) {
                 sentinelErr = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
                 null
@@ -215,11 +227,21 @@ class PhantomFetchHook : XposedModule() {
                 putBoolean("deduplicated", dedup)
             }
             if (sentinelResult != null) {
-                // Best-effort hide placeholder row from stock completion notification (as provider identity).
+                // Best-effort finalize & hide placeholder row as provider identity.
                 if (sentinelResult is Uri) {
                     val tok = Binder.clearCallingIdentity()
                     try {
-                        resolver.update(sentinelResult, ContentValues().apply { put("visibility", 2) }, null, null)
+                        resolver.update(
+                            sentinelResult,
+                            ContentValues().apply {
+                                put("status", 200)
+                                put("visibility", 2)
+                                put("is_visible_in_downloads_ui", 0)
+                                put("_display_name", displayTitle)
+                            },
+                            null,
+                            null,
+                        )
                     } catch (_: Throwable) {
                     } finally {
                         Binder.restoreCallingIdentity(tok)
