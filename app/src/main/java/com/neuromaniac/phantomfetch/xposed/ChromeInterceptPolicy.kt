@@ -52,16 +52,8 @@ object ChromeInterceptPolicy {
         if (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://")) {
             return "non_http"
         }
-        val lowerMime = c.mimeType.lowercase(Locale.ROOT)
-        val isTorrent = lowerMime.contains("bittorrent") || lowerUrl.substringBefore('?').endsWith(".torrent")
-        if (!isTorrent && c.bytesTotal > 0L) {
-            if (lowerMime.startsWith("image/") && c.bytesTotal < IMAGE_MIN_SIZE_BYTES) {
-                return "small_image"
-            }
-            if (c.bytesTotal < cfg.minSizeBytes) {
-                return "below_min_size"
-            }
-        }
+        // Note: createDownloadInfo only fires on user-initiated downloads (never page browsing assets),
+        // so we intentionally do not skip small images or small files here.
         return null
     }
 

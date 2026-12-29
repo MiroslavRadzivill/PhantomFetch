@@ -2,6 +2,8 @@ package com.neuromaniac.phantomfetch.xposed
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
@@ -104,6 +106,10 @@ object ChromeHookSpike {
     private val completedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val pendingNamesByUrl = ConcurrentHashMap<String, String>()
     private val openDialogs = ConcurrentHashMap<String, OpenDialog>()
+    private val mutedGuids = ConcurrentHashMap<String, Long>()
+    private val mutedNamesByGuid = ConcurrentHashMap<String, String>()
+    private val loggedMutedNotifIds = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+    private val pauseBurstUntilMs = AtomicLong(0L)
 
     private val resolverRef = AtomicReference<ContentResolver?>(null)
     private val appContextRef = AtomicReference<Context?>(null)
@@ -193,6 +199,80 @@ object ChromeHookSpike {
         }.onFailure {
             module.log(Log.WARN, TAG, "Skip Activity.onResume: ${it.message}")
         }
+
+        // Suppress Chrome's transient "Download paused" notification while our dialog/handoff is active.
+        runCatching {
+            val notifyMethod = NotificationManager::class.java.getDeclaredMethod(
+                "notify",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Notification::class.java,
+            )
+            runCatching {
+                module.deoptimize(
+                    NotificationManager::class.java.getDeclaredMethod(
+                        "notify",
+                        Int::class.javaPrimitiveType,
+                        Notification::class.java,
+                    ),
+                )
+            }
+            module.hook(notifyMethod)
+                .setId("phantomfetch.chrome.notif.suppress")
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    try {
+                        if (shouldSuppressDownloadNotif(module, chain)) {
+                            return@intercept null
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    chain.proceed()
+                }
+        }.onFailure {
+            module.log(Log.WARN, TAG, "Skip NotificationManager.notify: ${it.message}")
+        }
+    }
+
+    private fun shouldSuppressDownloadNotif(module: XposedModule, chain: XposedInterface.Chain): Boolean {
+        if (mutedGuids.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        mutedGuids.entries.removeIf { it.value < now }
+        if (mutedGuids.isEmpty()) {
+            mutedNamesByGuid.clear()
+            return false
+        }
+        val tag = chain.getArg(0) as? String
+        val id = chain.getArg(1) as? Int ?: return false
+        val notif = chain.getArg(2) as? Notification ?: return false
+        if (tag != null || id < 1_000_000) return false
+        val ch = notif.channelId.orEmpty()
+        if (!ch.contains("download", ignoreCase = true)) return false
+
+        val extras = notif.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().lowercase()
+        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().lowercase()
+        val sub = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().lowercase()
+        val combined = "$title $text $sub"
+
+        val isPausedLike = combined.contains("приостан") ||
+            combined.contains("пауз") ||
+            combined.contains("paused") ||
+            combined.contains("ожида") ||
+            combined.contains("pending")
+        val matchesMutedName = mutedNamesByGuid.values.any { name ->
+            val key = name.lowercase().take(16)
+            key.length >= 4 && title.contains(key)
+        }
+        val inPauseBurst = now < pauseBurstUntilMs.get()
+        if (!isPausedLike && !matchesMutedName && !inPauseBurst) return false
+
+        if (loggedMutedNotifIds.size > 100) loggedMutedNotifIds.clear()
+        if (loggedMutedNotifIds.add(id)) {
+            runCatching { (chain.thisObject as? NotificationManager)?.cancel(id) }
+            emit(module, "chrome notif_muted id=$id ch=$ch")
+        }
+        return true
     }
 
     private fun captureContext(ctx: Context) {
@@ -333,6 +413,9 @@ object ChromeHookSpike {
                 }
 
                 // Pause Chrome BEFORE asking so the file doesn't race ahead while the user decides.
+                if (c.fileName.isNotBlank()) {
+                    mutedNamesByGuid[c.guid] = c.fileName
+                }
                 val pausedOk = sendChromeDownloadCommand(module, ACTION_CHROME_PAUSE, c.guid)
                 if (!pausedOk) {
                     emit(module, "chrome skip=pause_failed url=${short(c.url, 44)}")
@@ -514,6 +597,7 @@ object ChromeHookSpike {
         openDialogs.values.forEach { entry ->
             if (entry.url == matchUrl || entry.originalUrl == matchUrl) {
                 entry.latestFileName.set(newName)
+                mutedNamesByGuid[entry.guid] = newName
                 entry.activityRef.get()?.runOnUiThread {
                     runCatching { entry.titleView.text = newName }
                 }
@@ -522,6 +606,8 @@ object ChromeHookSpike {
     }
 
     private fun dismissCompletedDialog(module: XposedModule, guid: String) {
+        mutedGuids.remove(guid)
+        mutedNamesByGuid.remove(guid)
         val entry = openDialogs.remove(guid) ?: return
         if (entry.decided.compareAndSet(false, true)) {
             entry.activityRef.get()?.runOnUiThread {
@@ -651,7 +737,23 @@ object ChromeHookSpike {
     private fun sendChromeDownloadCommand(module: XposedModule, action: String, guid: String): Boolean {
         val ctx = appContextRef.get() ?: activeActivityRef.get()?.get()?.applicationContext ?: return false
         val shortAction = action.substringAfterLast('.')
-        return runCatching {
+        val now = System.currentTimeMillis()
+        when (action) {
+            ACTION_CHROME_PAUSE -> {
+                mutedGuids[guid] = now + 35_000L
+                pauseBurstUntilMs.set(now + 4_000L)
+            }
+            ACTION_CHROME_RESUME -> {
+                mutedGuids.remove(guid)
+                mutedNamesByGuid.remove(guid)
+                pauseBurstUntilMs.set(0L)
+            }
+            ACTION_CHROME_CANCEL -> {
+                mutedGuids[guid] = now + 1_500L
+                pauseBurstUntilMs.set(now + 1_500L)
+            }
+        }
+        val ok = runCatching {
             val intent = Intent(action).apply {
                 component = ComponentName(CHROME_PKG, DOWNLOAD_BROADCAST_MGR)
                 putExtra(EXTRA_CONTENTID_NS, LEGACY_DOWNLOAD_NS)
@@ -665,6 +767,11 @@ object ChromeHookSpike {
             emit(module, "chrome cmd=$shortAction err=${err.javaClass.simpleName}:${err.message}")
             false
         }
+        if (!ok && action == ACTION_CHROME_PAUSE) {
+            mutedGuids.remove(guid)
+            mutedNamesByGuid.remove(guid)
+        }
+        return ok
     }
 
     private fun refreshConfigNow(module: XposedModule) {
