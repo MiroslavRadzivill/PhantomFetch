@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 data class FetchSettings(
     val interceptEnabled: Boolean = true,
+    val chromeInterceptEnabled: Boolean = true,
     val pauseInterceptUntilMs: Long = 0L,
     val networkPolicy: NetworkPolicy = NetworkPolicy.ANY,
     val onlyWhileCharging: Boolean = false,
@@ -42,6 +43,7 @@ class FetchPrefs(context: Context) {
         val next = transform(_state.value)
         prefs.edit()
             .putBoolean("intercept_enabled", next.interceptEnabled)
+            .putBoolean("chrome_intercept_enabled", next.chromeInterceptEnabled)
             .putLong("pause_intercept_until_ms", next.pauseInterceptUntilMs)
             .putString("network_policy", next.networkPolicy.name)
             .putBoolean("only_while_charging", next.onlyWhileCharging)
@@ -84,6 +86,7 @@ class FetchPrefs(context: Context) {
 
     private fun load(): FetchSettings = FetchSettings(
         interceptEnabled = prefs.getBoolean("intercept_enabled", true),
+        chromeInterceptEnabled = prefs.getBoolean("chrome_intercept_enabled", true),
         pauseInterceptUntilMs = prefs.getLong("pause_intercept_until_ms", 0L),
         networkPolicy = runCatching {
             NetworkPolicy.valueOf(prefs.getString("network_policy", NetworkPolicy.ANY.name) ?: NetworkPolicy.ANY.name)

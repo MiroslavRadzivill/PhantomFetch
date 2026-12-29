@@ -46,7 +46,13 @@ class FetchBridgeProvider : ContentProvider() {
             callerUid == android.os.Process.SYSTEM_UID ||
             ctx.packageManager.getPackagesForUid(callerUid)?.contains(DOWNLOAD_PROVIDER_PKG) == true
         val isVerifiedChrome = !isTrustedCore && isVerifiedChromeUid(ctx, callerUid)
-        val chromeAllowed = isVerifiedChrome && (method == "record_hook_event" || method == "record_chrome_meta")
+        val chromeAllowed = isVerifiedChrome && (
+            method == "record_hook_event" ||
+                method == "record_chrome_meta" ||
+                method == "get_config" ||
+                method == "enqueue" ||
+                method == "get_task_state"
+            )
         if (!isTrustedCore && !chromeAllowed) {
             return Bundle().apply {
                 putBoolean("accepted", false)
@@ -59,14 +65,26 @@ class FetchBridgeProvider : ContentProvider() {
                 val cfg = app.prefs.current()
                 Bundle().apply {
                     putBoolean("enabled", cfg.interceptEnabled)
+                    putBoolean("chrome_enabled", cfg.chromeInterceptEnabled)
                     putLong("pause_until_ms", cfg.pauseInterceptUntilMs)
+                    putLong("min_size_bytes", cfg.minSizeBytes)
                     putStringArrayList("extra_blacklist", ArrayList(cfg.extraBlacklist))
                 }
             }
-            "prepare" -> handlePrepare(app, extras)
+            "prepare" -> handlePrepare(app, extras, forcedSourcePkg = null)
             "confirm" -> handleConfirm(app, extras)
             "abort" -> handleAbort(app, extras)
-            "enqueue" -> handleDirectEnqueue(app, extras)
+            "enqueue" -> handleDirectEnqueue(
+                app = app,
+                extras = extras,
+                forcedSourcePkg = if (isVerifiedChrome) com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG else null,
+                requireHttpOnly = isVerifiedChrome,
+            )
+            "get_task_state" -> handleGetTaskState(
+                app = app,
+                extras = extras,
+                restrictToSourcePkg = if (isVerifiedChrome) com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG else null,
+            )
             "clipboard_prompt" -> handleClipboardPrompt(app, extras)
             "record_hook_event" -> {
                 val msg = extras?.getString("msg")?.takeIf { it.isNotBlank() }
@@ -166,15 +184,36 @@ class FetchBridgeProvider : ContentProvider() {
         nm.notify(notifId, notif)
     }
 
-    private fun handlePrepare(app: PhantomFetchApp, extras: Bundle?): Bundle {
+    private fun handlePrepare(
+        app: PhantomFetchApp,
+        extras: Bundle?,
+        forcedSourcePkg: String?,
+        requireHttpOnly: Boolean = false,
+    ): Bundle {
         val uri = extras?.getString("uri")?.takeIf { it.isNotBlank() }
             ?: return Bundle().apply {
                 putBoolean("accepted", false)
                 putString("reason", "empty_uri")
             }
+        val lowerUri = uri.trim().lowercase(java.util.Locale.ROOT)
+        if (requireHttpOnly && !lowerUri.startsWith("http://") && !lowerUri.startsWith("https://")) {
+            return Bundle().apply {
+                putBoolean("accepted", false)
+                putString("reason", "non_http_scheme")
+            }
+        }
+        val rawOrig = extras.getString("original_url")?.trim()
+        val origUrl = if (!rawOrig.isNullOrBlank() &&
+            (rawOrig.lowercase(java.util.Locale.ROOT).startsWith("http://") ||
+                rawOrig.lowercase(java.util.Locale.ROOT).startsWith("https://"))
+        ) {
+            rawOrig
+        } else {
+            uri
+        }
         val title = extras.getString("title")
         val mime = extras.getString("mime_type")
-        val sourcePkg = extras.getString("source_pkg")
+        val sourcePkg = forcedSourcePkg ?: extras.getString("source_pkg")
         val headersJson = extras.getString("headers_json") ?: "{}"
         val canonical = canonicalizeUrl(uri)
 
@@ -194,7 +233,7 @@ class FetchBridgeProvider : ContentProvider() {
             val task = DownloadTaskEntity(
                 id = id,
                 url = uri,
-                originalUrl = uri,
+                originalUrl = origUrl,
                 canonicalUrl = canonical,
                 fileName = fileName,
                 mimeType = mime,
@@ -241,12 +280,45 @@ class FetchBridgeProvider : ContentProvider() {
         return Bundle().apply { putBoolean("aborted", true) }
     }
 
-    private fun handleDirectEnqueue(app: PhantomFetchApp, extras: Bundle?): Bundle {
-        val prepared = handlePrepare(app, extras)
+    private fun handleDirectEnqueue(
+        app: PhantomFetchApp,
+        extras: Bundle?,
+        forcedSourcePkg: String? = null,
+        requireHttpOnly: Boolean = false,
+    ): Bundle {
+        val prepared = handlePrepare(app, extras, forcedSourcePkg, requireHttpOnly)
         if (prepared.getBoolean("accepted", false)) {
             handleConfirm(app, prepared)
         }
         return prepared
+    }
+
+    private fun handleGetTaskState(
+        app: PhantomFetchApp,
+        extras: Bundle?,
+        restrictToSourcePkg: String?,
+    ): Bundle {
+        val taskId = extras?.getString("task_id")?.takeIf { it.isNotBlank() }
+            ?: return Bundle().apply { putString("status", "UNKNOWN") }
+        val task = runBlocking { app.db.downloadDao().getById(taskId) }
+            ?: return Bundle().apply { putString("status", "MISSING") }
+        if (restrictToSourcePkg != null && task.sourcePackage != restrictToSourcePkg) {
+            return Bundle().apply { putString("status", "DENIED") }
+        }
+        val shouldFallback = task.status == DownloadStatus.FAILED &&
+            com.neuromaniac.phantomfetch.xposed.ChromeInterceptPolicy.isAuthOrTokenError(task.errorMessage)
+        if (shouldFallback && restrictToSourcePkg != null) {
+            runBlocking {
+                File(task.partPath).parentFile?.deleteRecursively()
+                app.db.downloadDao().deleteById(task.id)
+            }
+        }
+        return Bundle().apply {
+            putString("status", task.status.name)
+            putLong("downloaded_bytes", task.downloadedBytes)
+            putString("error_message", task.errorMessage.orEmpty())
+            putBoolean("fallback_to_chrome", shouldFallback)
+        }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null

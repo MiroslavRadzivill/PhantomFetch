@@ -102,6 +102,16 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
+                        title = "Перехватывать Chrome",
+                        subtitle = "Спрашивать перед передачей в PhantomFetch",
+                        checked = cfg.chromeInterceptEnabled,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            app.prefs.update { s -> s.copy(chromeInterceptEnabled = it) }
+                        },
+                    )
+                    GroupHairline()
+                    SwitchRow(
                         title = "Пауза перехвата на 10 минут",
                         subtitle = if (isPaused10m) "Сейчас приостановлен" else "Временно отдавать файлы системе",
                         checked = isPaused10m,

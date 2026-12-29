@@ -1,34 +1,55 @@
 package com.neuromaniac.phantomfetch.xposed
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Phase 1 read-only Chrome spike-logger (libxposed API 102).
+ * Chrome Phase 1 + Phase 2 Xposed hook (libxposed API 102).
  *
  * Strict safety guarantees:
  *  - Only active when processName == "com.android.chrome" (never renderer/GPU/network processes).
- *  - Zero interception: every hook returns chain.proceed() untouched.
- *  - Zero blocking on Chrome's UI thread: events are dispatched on a single daemon thread.
- *  - Try/catch + ExceptionMode.PROTECTIVE on every hook (fail-open).
+ *  - Never initializes android.webkit.CookieManager or WebView inside Chrome.
+ *  - Reads GURL via pure non-static String field access (never invokes arbitrary R8-renamed methods).
+ *  - Uses Chrome's manifest-declared DownloadBroadcastManager service (R8-proof) for PAUSE/RESUME/CANCEL.
+ *  - Pure programmatic Android Views for the confirmation dialog (no Compose or foreign R.* resources).
+ *  - Zero blocking on Chrome's UI thread; all bridge IPC runs on daemon background executors.
+ *  - Fail-open on every error, missing Activity, timeout, or HTTP 401/403 auth-protected link.
  */
 object ChromeHookSpike {
     const val CHROME_PKG = "com.android.chrome"
-    private const val TAG = "PF-ChromeSpike"
+    private const val TAG = "PF-ChromeHook"
     private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
 
     private const val BUNDLE_UTILS = "org.chromium.base.BundleUtils"
@@ -38,15 +59,58 @@ object ChromeHookSpike {
     private const val DOWNLOAD_CONTROLLER = "org.chromium.chrome.browser.download.DownloadController"
     private const val DANGEROUS_DIALOG = "org.chromium.chrome.browser.download.DangerousDownloadDialogBridge"
     private const val DOWNLOAD_DIALOG = "org.chromium.chrome.browser.download.DownloadDialogBridge"
+    private const val DOWNLOAD_BROADCAST_MGR = "org.chromium.chrome.browser.download.DownloadBroadcastManager"
+
+    // Verified literals from Chromium DownloadNotificationService.java & LegacyHelpers.java
+    private const val ACTION_CHROME_PAUSE = "org.chromium.chrome.browser.download.DOWNLOAD_PAUSE"
+    private const val ACTION_CHROME_CANCEL = "org.chromium.chrome.browser.download.DOWNLOAD_CANCEL"
+    private const val ACTION_CHROME_RESUME = "org.chromium.chrome.browser.download.DOWNLOAD_RESUME"
+    private const val EXTRA_CONTENTID_ID = "org.chromium.chrome.browser.download.DownloadContentId_Id"
+    private const val EXTRA_CONTENTID_NS = "org.chromium.chrome.browser.download.DownloadContentId_Namespace"
+    private const val EXTRA_IS_OTR = "org.chromium.chrome.browser.download.IS_OFF_THE_RECORD"
+    private const val LEGACY_DOWNLOAD_NS = "LEGACY_DOWNLOAD"
+
+    private const val CONFIG_TTL_MS = 3_000L
+    private const val DIALOG_TIMEOUT_MS = 20_000L
+    private const val FALLBACK_CHECK_EARLY_MS = 2_200L
+    private const val FALLBACK_CHECK_LATE_MS = 4_800L
+
+    private data class OpenDialog(
+        val guid: String,
+        val url: String,
+        val originalUrl: String,
+        val decided: AtomicBoolean,
+        val dialog: AlertDialog,
+        val titleView: TextView,
+        val latestFileName: AtomicReference<String>,
+        val activityRef: WeakReference<Activity>,
+    )
 
     private val asyncPool = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "pf-chrome-spike").apply { isDaemon = true }
+        Thread(r, "pf-chrome-ipc").apply { isDaemon = true }
     }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "pf-chrome-timer").apply { isDaemon = true }
+    }
+
     private val baseHooksInstalled = AtomicBoolean(false)
     private val splitHooksInstalled = AtomicBoolean(false)
     private val gurlSpecChecked = AtomicBoolean(false)
-    private val seenGuidStates = Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val gurlFieldsLogged = AtomicBoolean(false)
+    private val cachedGurlField = AtomicReference<Field?>(null)
+
+    private val seenGuidStates = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val promptedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val completedGuids = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val pendingNamesByUrl = ConcurrentHashMap<String, String>()
+    private val openDialogs = ConcurrentHashMap<String, OpenDialog>()
+
     private val resolverRef = AtomicReference<ContentResolver?>(null)
+    private val appContextRef = AtomicReference<Context?>(null)
+    private val activeActivityRef = AtomicReference<WeakReference<Activity>?>(null)
+
+    private val cachedConfig = AtomicReference(ChromeInterceptPolicy.ChromeConfig())
+    private val cachedConfigAtMs = AtomicLong(0L)
 
     fun installBaseHooks(module: XposedModule, baseClassLoader: ClassLoader) {
         if (!baseHooksInstalled.compareAndSet(false, true)) return
@@ -58,16 +122,16 @@ object ChromeHookSpike {
             val m = buCls.getDeclaredMethod("createIsolatedSplitContext", Context::class.java, String::class.java)
             runCatching { module.deoptimize(m) }
             module.hook(m)
-                .setId("phantomfetch.chrome.spike.bundleutils")
+                .setId("phantomfetch.chrome.bundleutils")
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
                     val res = chain.proceed()
                     try {
                         val splitName = chain.getArg(1) as? String
                         val ctx = res as? Context
-                        if (ctx != null && splitName != null) {
-                            resolverRef.compareAndSet(null, ctx.contentResolver)
-                            if (splitName.contains("chrome", ignoreCase = true)) {
+                        if (ctx != null) {
+                            captureContext(ctx)
+                            if (splitName != null && splitName.contains("chrome", ignoreCase = true)) {
                                 installSplitHooks(module, ctx, ctx.classLoader, "BundleUtils($splitName)")
                             }
                         }
@@ -76,40 +140,65 @@ object ChromeHookSpike {
                     }
                     res
                 }
-            module.log(Log.INFO, TAG, "Hooked $BUNDLE_UTILS.createIsolatedSplitContext")
         }.onFailure {
             module.log(Log.WARN, TAG, "Skip $BUNDLE_UTILS: ${it.javaClass.simpleName}: ${it.message}")
         }
 
-        // Path B (fallback): Activity.onCreate(Bundle)
+        // Track foreground Activity in onCreate and onResume (WeakReference, never leaks).
         runCatching {
-            val actMethod = Activity::class.java.getDeclaredMethod("onCreate", Bundle::class.java)
-            module.hook(actMethod)
-                .setId("phantomfetch.chrome.spike.activity")
+            val onCreate = Activity::class.java.getDeclaredMethod("onCreate", Bundle::class.java)
+            module.hook(onCreate)
+                .setId("phantomfetch.chrome.activity.create")
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
                     val out = chain.proceed()
                     try {
                         val act = chain.thisObject as? Activity
-                        if (act != null) {
-                            resolverRef.compareAndSet(null, act.applicationContext?.contentResolver ?: act.contentResolver)
+                        if (act != null && !act.isFinishing && !act.isDestroyed) {
+                            captureContext(act)
+                            activeActivityRef.set(WeakReference(act))
                             if (!splitHooksInstalled.get()) {
                                 val cl = act.classLoader
-                                val hasDI = runCatching { cl.loadClass(DOWNLOAD_INFO) }.isSuccess
-                                if (hasDI) {
+                                if (runCatching { cl.loadClass(DOWNLOAD_INFO) }.isSuccess) {
                                     installSplitHooks(module, act.applicationContext ?: act, cl, "Activity(${act.javaClass.simpleName})")
                                 }
                             }
                         }
                     } catch (t: Throwable) {
-                        module.log(Log.WARN, TAG, "Activity.onCreate hook err: ${t.message}")
+                        module.log(Log.WARN, TAG, "Activity.onCreate err: ${t.message}")
                     }
                     out
                 }
-            module.log(Log.INFO, TAG, "Hooked Activity.onCreate fallback")
         }.onFailure {
             module.log(Log.WARN, TAG, "Skip Activity.onCreate: ${it.message}")
         }
+
+        runCatching {
+            val onResume = Activity::class.java.getDeclaredMethod("onResume")
+            module.hook(onResume)
+                .setId("phantomfetch.chrome.activity.resume")
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val out = chain.proceed()
+                    try {
+                        val act = chain.thisObject as? Activity
+                        if (act != null && !act.isFinishing && !act.isDestroyed) {
+                            captureContext(act)
+                            activeActivityRef.set(WeakReference(act))
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    out
+                }
+        }.onFailure {
+            module.log(Log.WARN, TAG, "Skip Activity.onResume: ${it.message}")
+        }
+    }
+
+    private fun captureContext(ctx: Context) {
+        val app = ctx.applicationContext ?: ctx
+        appContextRef.compareAndSet(null, app)
+        resolverRef.compareAndSet(null, app.contentResolver)
     }
 
     @Synchronized
@@ -120,12 +209,12 @@ object ChromeHookSpike {
         source: String,
     ) {
         if (splitHooksInstalled.get()) return
-        val hasDI = runCatching { splitCl.loadClass(DOWNLOAD_INFO) }.isSuccess
-        if (!hasDI) {
-            emit(module, "chrome cl=$source NO DownloadInfo")
+        if (runCatching { splitCl.loadClass(DOWNLOAD_INFO) }.isFailure) {
+            emitMeta(module, "cl=$source NO DownloadInfo", append = false)
             return
         }
         splitHooksInstalled.set(true)
+        captureContext(context)
 
         val pkgInfo = runCatching { context.packageManager.getPackageInfo(CHROME_PKG, 0) }.getOrNull()
         val verName = pkgInfo?.versionName ?: "?"
@@ -135,120 +224,467 @@ object ChromeHookSpike {
             @Suppress("DEPRECATION")
             (pkgInfo?.versionCode ?: -1).toLong()
         }
-        emitMeta(module, "ATTACH v$verName ($verCode) via $source", append = false)
+        emitMeta(module, "ATTACH v$verName ($verCode) via $source phase=2", append = false)
 
-        // Log anchor signatures (read-only reflection).
-        dumpSignatures(module, splitCl, DOWNLOAD_INFO, listOf("createDownloadInfo"))
-        dumpSignatures(module, splitCl, DOWNLOAD_MANAGER_SVC, listOf("pauseDownload", "cancelDownload", "resumeDownload", "onDownloadItemCreated"))
-        dumpSignatures(module, splitCl, DOWNLOAD_COLLECTION, listOf("createIntermediateUriForPublish", "publishDownload", "deleteIntermediateUri", "renameDownloadUri"))
-        dumpSignatures(module, splitCl, DOWNLOAD_CONTROLLER, listOf("downloadUrl", "enqueueAndroidDownloadManagerRequest"))
-        dumpSignatures(module, splitCl, DANGEROUS_DIALOG, listOf("showDialog"))
-        dumpSignatures(module, splitCl, DOWNLOAD_DIALOG, listOf("showDialog"))
+        // Warm config cache once asynchronously so the first download has zero IPC delay.
+        asyncPool.submit { refreshConfigNow(module) }
 
-        // Read-only hook 1: DownloadInfo.createDownloadInfo
+        // Hook 1: DownloadInfo.createDownloadInfo (23 params, @CalledByNative)
         hookAllByName(module, splitCl, DOWNLOAD_INFO, "createDownloadInfo") { method, chain ->
             val out = chain.proceed()
             try {
                 val args = chain.args
-                if (args.size >= 17) {
+                if (args.size >= 22) {
                     val guid = args[0] as? String ?: ""
                     val fileName = args[1] as? String ?: ""
-                    val filePath = args[2] as? String ?: ""
                     val urlStr = extractGurl(module, args[3])
                     val mime = args[4] as? String ?: ""
                     val bytesRec = args[5] as? Long ?: -1L
                     val bytesTot = args[6] as? Long ?: -1L
-                    val otr = args[7]
+                    val isIncognito = args[7] != null
                     val state = args[8] as? Int ?: -1
                     val origStr = extractGurl(module, args[14])
                     val refStr = extractGurl(module, args[15])
-                    val isTransient = if (args.size >= 22) args[21] as? Boolean else null
+                    val isTransient = args[21] as? Boolean ?: false
 
                     val dedupKey = "$guid:$state:$isTransient"
                     if (seenGuidStates.size > 200) seenGuidStates.clear()
-                    if (seenGuidStates.add(dedupKey)) {
-                        emit(
-                            module,
-                            "chrome DI n=${args.size} st=$state tr=$isTransient otr=${otr != null} " +
-                                "name=${short(fileName, 26)} mime=$mime b=$bytesRec/$bytesTot " +
-                                "url=${short(urlStr, 54)} orig=${short(origStr, 36)} ref=${short(refStr, 36)} " +
-                                "fp=${short(filePath, 28)}",
-                        )
+                    val firstTime = seenGuidStates.add(dedupKey)
+
+                    if (state == 1 && guid.isNotBlank()) {
+                        if (completedGuids.size > 200) completedGuids.clear()
+                        completedGuids.add(guid)
+                        dismissCompletedDialog(module, guid)
+                    }
+
+                    if (firstTime) {
+                        if (state == 0 && !isTransient && !isIncognito && bytesRec == 0L) {
+                            val candidate = ChromeInterceptPolicy.DownloadCandidate(
+                                guid = guid,
+                                url = urlStr,
+                                originalUrl = origStr,
+                                referrer = refStr,
+                                fileName = fileName.ifBlank { pendingNamesByUrl[urlStr] ?: pendingNamesByUrl[origStr].orEmpty() },
+                                mimeType = mime,
+                                bytesReceived = bytesRec,
+                                bytesTotal = bytesTot,
+                                state = state,
+                                isIncognito = isIncognito,
+                                isTransient = isTransient,
+                            )
+                            handleFreshDownload(module, candidate)
+                        }
                     }
                 } else {
                     emit(module, "chrome DI unexpected argc=${args.size} sig=${sig(method)}")
                 }
             } catch (t: Throwable) {
-                module.log(Log.WARN, TAG, "DI spike err: ${t.message}")
+                module.log(Log.WARN, TAG, "DI hook err: ${t.message}")
             }
             out
         }
 
-        // Read-only hook 2: DownloadCollectionBridge.createIntermediateUriForPublish
+        // Hook 2: DownloadCollectionBridge.createIntermediateUriForPublish (clean String filename/mime/url!)
         hookAllByName(module, splitCl, DOWNLOAD_COLLECTION, "createIntermediateUriForPublish") { _, chain ->
             val res = chain.proceed()
             try {
                 val a = chain.args
                 val name = a.getOrNull(0) as? String ?: ""
-                val mime = a.getOrNull(1) as? String ?: ""
                 val orig = a.getOrNull(2) as? String ?: ""
-                emit(module, "chrome createURI name=${short(name, 26)} mime=$mime url=${short(orig, 40)} -> ${res ?: "null"}")
+                if (name.isNotBlank() && orig.isNotBlank()) {
+                    if (pendingNamesByUrl.size > 64) pendingNamesByUrl.clear()
+                    pendingNamesByUrl[orig] = name
+                    updateOpenDialogFileName(orig, name)
+                }
             } catch (_: Throwable) {
             }
             res
         }
 
-        // Read-only hook 3: DownloadCollectionBridge.publishDownload
-        hookAllByName(module, splitCl, DOWNLOAD_COLLECTION, "publishDownload") { _, chain ->
-            val res = chain.proceed()
-            try {
-                emit(module, "chrome publish ${chain.args.getOrNull(0)} -> ${res ?: "null"}")
-            } catch (_: Throwable) {
-            }
-            res
-        }
+        // Log presence of key anchors once into chrome_meta (no invocation).
+        dumpSignatures(module, splitCl, DOWNLOAD_BROADCAST_MGR, listOf("onStartCommand"))
+        dumpSignatures(module, splitCl, DOWNLOAD_MANAGER_SVC, listOf("onDownloadItemCreated"))
+    }
 
-        // Read-only hook 4: DownloadController.enqueueAndroidDownloadManagerRequest (OMA)
-        hookAllByName(module, splitCl, DOWNLOAD_CONTROLLER, "enqueueAndroidDownloadManagerRequest") { _, chain ->
-            val res = chain.proceed()
-            try {
-                val a = chain.args
-                val url = extractGurl(module, a.getOrNull(0))
-                val ua = a.getOrNull(1) as? String
-                val name = a.getOrNull(2) as? String ?: ""
-                val mime = a.getOrNull(3) as? String ?: ""
-                val cookie = a.getOrNull(4) as? String
-                emit(module, "chrome OMA name=${short(name, 24)} mime=$mime ua=${!ua.isNullOrEmpty()} ckLen=${cookie?.length ?: -1} url=${short(url, 40)}")
-            } catch (_: Throwable) {
-            }
-            res
-        }
+    private fun handleFreshDownload(module: XposedModule, c: ChromeInterceptPolicy.DownloadCandidate) {
+        if (promptedGuids.size > 200) promptedGuids.clear()
+        if (!promptedGuids.add(c.guid)) return
 
-        // Read-only hook 5: DownloadController.downloadUrl
-        hookAllByName(module, splitCl, DOWNLOAD_CONTROLLER, "downloadUrl") { _, chain ->
-            val res = chain.proceed()
+        asyncPool.submit {
             try {
-                val url = chain.args.getOrNull(0) as? String ?: ""
-                emit(module, "chrome downloadUrl url=${short(url, 60)}")
-            } catch (_: Throwable) {
-            }
-            res
-        }
+                val now = System.currentTimeMillis()
+                if (now - cachedConfigAtMs.get() > CONFIG_TTL_MS) {
+                    refreshConfigNow(module)
+                }
+                val cfg = cachedConfig.get()
+                val skip = ChromeInterceptPolicy.skipReason(c, cfg, System.currentTimeMillis())
+                if (skip != null) {
+                    emit(module, "chrome skip=$skip mime=${c.mimeType} b=${c.bytesTotal} url=${short(c.url, 44)}")
+                    return@submit
+                }
+                if (c.guid in completedGuids) {
+                    emit(module, "chrome skip=already_completed url=${short(c.url, 44)}")
+                    return@submit
+                }
+                val act = activeActivityRef.get()?.get()
+                if (act == null || act.isFinishing || act.isDestroyed) {
+                    emit(module, "chrome skip=no_activity url=${short(c.url, 44)}")
+                    return@submit
+                }
 
-        // Read-only hook 6: DownloadManagerService.onDownloadItemCreated
-        hookAllByName(module, splitCl, DOWNLOAD_MANAGER_SVC, "onDownloadItemCreated") { _, chain ->
-            val res = chain.proceed()
-            try {
-                val item = chain.args.getOrNull(0)
-                emit(module, "chrome itemCreated cls=${item?.javaClass?.simpleName ?: "null"}")
-            } catch (_: Throwable) {
+                // Pause Chrome BEFORE asking so the file doesn't race ahead while the user decides.
+                val pausedOk = sendChromeDownloadCommand(module, ACTION_CHROME_PAUSE, c.guid)
+                if (!pausedOk) {
+                    emit(module, "chrome skip=pause_failed url=${short(c.url, 44)}")
+                    return@submit
+                }
+                emit(module, "chrome prompt mime=${c.mimeType} b=${c.bytesTotal} url=${short(c.url, 44)}")
+
+                act.runOnUiThread {
+                    if (act.isFinishing || act.isDestroyed || c.guid in completedGuids) {
+                        if (c.guid !in completedGuids) {
+                            sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
+                        }
+                        return@runOnUiThread
+                    }
+                    showInterceptDialog(module, act, c)
+                }
+            } catch (t: Throwable) {
+                module.log(Log.WARN, TAG, "handleFreshDownload err: ${t.message}")
             }
-            res
         }
     }
 
-    private val cachedGurlField = AtomicReference<Field?>(null)
-    private val gurlFieldsLogged = AtomicBoolean(false)
+    private fun showInterceptDialog(
+        module: XposedModule,
+        activity: Activity,
+        c: ChromeInterceptPolicy.DownloadCandidate,
+    ) {
+        val isDark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val bgColor = if (isDark) Color.parseColor("#1C1E26") else Color.parseColor("#FFFFFF")
+        val primaryText = if (isDark) Color.parseColor("#F2F4F8") else Color.parseColor("#12141A")
+        val secondaryText = if (isDark) Color.parseColor("#9BA3B4") else Color.parseColor("#5A6270")
+        val accentColor = if (isDark) Color.parseColor("#76D1FF") else Color.parseColor("#0A66C2")
+        val badgeBg = if (isDark) Color.parseColor("#253646") else Color.parseColor("#E6F2FF")
+
+        fun dp(v: Int): Int = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            v.toFloat(),
+            activity.resources.displayMetrics,
+        ).toInt()
+
+        val initialName = ChromeInterceptPolicy.displayTitle(c.fileName, c.url, c.mimeType)
+        val latestFileName = AtomicReference(initialName)
+        val decided = AtomicBoolean(false)
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(20), dp(22), dp(12))
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val heading = TextView(activity).apply {
+            text = "Скачать в PhantomFetch?"
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val badge = TextView(activity).apply {
+            text = ChromeInterceptPolicy.mimeBadge(initialName, c.mimeType)
+            setTextColor(accentColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
+                setColor(badgeBg)
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        headerRow.addView(heading)
+        headerRow.addView(badge)
+        root.addView(headerRow)
+
+        val titleView = TextView(activity).apply {
+            text = initialName
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        root.addView(titleView)
+
+        val host = ChromeInterceptPolicy.hostOf(c.url).ifBlank { "ссылка" }
+        val sizeText = ChromeInterceptPolicy.formatBytesRu(c.bytesTotal)
+        val metaView = TextView(activity).apply {
+            text = "$host • $sizeText"
+            setTextColor(secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        root.addView(metaView)
+
+        val dialogTheme = if (isDark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        val dialog = AlertDialog.Builder(activity, dialogTheme)
+            .setView(root)
+            .setCancelable(true)
+            .setPositiveButton("В PhantomFetch") { _, _ ->
+                if (decided.compareAndSet(false, true)) {
+                    openDialogs.remove(c.guid)
+                    val chosenName = latestFileName.get()
+                    handoffToPhantomFetch(module, c.copy(fileName = chosenName))
+                }
+            }
+            .setNegativeButton("Оставить в Chrome") { _, _ ->
+                if (decided.compareAndSet(false, true)) {
+                    openDialogs.remove(c.guid)
+                    if (c.guid !in completedGuids) {
+                        sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
+                    }
+                    emit(module, "chrome choice=keep_chrome url=${short(c.url, 40)}")
+                }
+            }
+            .create()
+
+        dialog.setOnDismissListener {
+            openDialogs.remove(c.guid)
+            if (decided.compareAndSet(false, true)) {
+                if (c.guid !in completedGuids) {
+                    sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
+                }
+                emit(module, "chrome choice=dismiss_resume url=${short(c.url, 40)}")
+            }
+        }
+
+        openDialogs[c.guid] = OpenDialog(
+            guid = c.guid,
+            url = c.url,
+            originalUrl = c.originalUrl,
+            decided = decided,
+            dialog = dialog,
+            titleView = titleView,
+            latestFileName = latestFileName,
+            activityRef = WeakReference(activity),
+        )
+
+        runCatching {
+            dialog.show()
+            dialog.window?.setBackgroundDrawable(
+                GradientDrawable().apply {
+                    setColor(bgColor)
+                    cornerRadius = dp(20).toFloat()
+                },
+            )
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(accentColor)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(secondaryText)
+        }.onFailure { err ->
+            openDialogs.remove(c.guid)
+            if (decided.compareAndSet(false, true) && c.guid !in completedGuids) {
+                sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
+            }
+            module.log(Log.WARN, TAG, "dialog show err: ${err.message}")
+            return
+        }
+
+        // Auto-resume Chrome if user ignores the dialog for 20s.
+        scheduler.schedule({
+            if (decided.compareAndSet(false, true)) {
+                openDialogs.remove(c.guid)
+                activity.runOnUiThread { runCatching { dialog.dismiss() } }
+                if (c.guid !in completedGuids) {
+                    sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, c.guid)
+                }
+                emit(module, "chrome choice=timeout_resume url=${short(c.url, 40)}")
+            }
+        }, DIALOG_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun updateOpenDialogFileName(matchUrl: String, newName: String) {
+        if (openDialogs.isEmpty()) return
+        openDialogs.values.forEach { entry ->
+            if (entry.url == matchUrl || entry.originalUrl == matchUrl) {
+                entry.latestFileName.set(newName)
+                entry.activityRef.get()?.runOnUiThread {
+                    runCatching { entry.titleView.text = newName }
+                }
+            }
+        }
+    }
+
+    private fun dismissCompletedDialog(module: XposedModule, guid: String) {
+        val entry = openDialogs.remove(guid) ?: return
+        if (entry.decided.compareAndSet(false, true)) {
+            entry.activityRef.get()?.runOnUiThread {
+                runCatching { entry.dialog.dismiss() }
+            }
+            emit(module, "chrome race=completed_before_choice")
+        }
+    }
+
+    private fun handoffToPhantomFetch(module: XposedModule, c: ChromeInterceptPolicy.DownloadCandidate) {
+        asyncPool.submit {
+            val resolver = resolverRef.get()
+            if (resolver == null) {
+                resumeWithToast(module, c.guid, "PhantomFetch недоступен — качаю в Chrome")
+                return@submit
+            }
+            val headers = JSONObject().apply {
+                if (c.referrer.startsWith("http://") || c.referrer.startsWith("https://")) {
+                    put("Referer", c.referrer)
+                }
+            }
+            val resp = runCatching {
+                resolver.call(
+                    BRIDGE_URI,
+                    "enqueue",
+                    null,
+                    Bundle().apply {
+                        putString("uri", c.url)
+                        putString("original_url", c.originalUrl)
+                        putString("title", c.fileName)
+                        putString("mime_type", c.mimeType)
+                        putString("source_pkg", CHROME_PKG)
+                        putString("headers_json", headers.toString())
+                    },
+                )
+            }.getOrNull()
+
+            val accepted = resp?.getBoolean("accepted", false) == true
+            val taskId = resp?.getString("task_id").orEmpty()
+            if (!accepted || taskId.isBlank()) {
+                val reason = resp?.getString("reason") ?: "bridge_err"
+                emit(module, "chrome enqueue FAIL reason=$reason")
+                resumeWithToast(module, c.guid, "Не удалось передать — качаю в Chrome")
+                return@submit
+            }
+
+            showToast("Передано в PhantomFetch")
+            emit(module, "chrome handoff ok id=${taskId.take(8)} name=${short(c.fileName, 26)}")
+
+            // Keep Chrome paused briefly and verify task didn't immediately hit HTTP 401/403.
+            scheduler.schedule({
+                checkHandoffHealth(module, c.guid, taskId, isFinalCheck = false)
+            }, FALLBACK_CHECK_EARLY_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun checkHandoffHealth(
+        module: XposedModule,
+        guid: String,
+        taskId: String,
+        isFinalCheck: Boolean,
+    ) {
+        asyncPool.submit {
+            val resolver = resolverRef.get() ?: run {
+                if (guid !in completedGuids) sendChromeDownloadCommand(module, ACTION_CHROME_CANCEL, guid)
+                return@submit
+            }
+            val resp = runCatching {
+                resolver.call(
+                    BRIDGE_URI,
+                    "get_task_state",
+                    null,
+                    Bundle().apply { putString("task_id", taskId) },
+                )
+            }.getOrNull()
+
+            val status = resp?.getString("status").orEmpty()
+            val downloaded = resp?.getLong("downloaded_bytes", 0L) ?: 0L
+            val fallback = resp?.getBoolean("fallback_to_chrome", false) == true
+            val errMsg = resp?.getString("error_message").orEmpty()
+
+            if (fallback) {
+                if (guid !in completedGuids) {
+                    resumeWithToast(module, guid, "Нужна авторизация сайта — качаю в Chrome")
+                }
+                emit(module, "chrome fallback=resume err=${short(errMsg, 44)}")
+                return@submit
+            }
+
+            if (!isFinalCheck && (status == "QUEUED" || status == "RUNNING") && downloaded <= 0L) {
+                scheduler.schedule({
+                    checkHandoffHealth(module, guid, taskId, isFinalCheck = true)
+                }, FALLBACK_CHECK_LATE_MS - FALLBACK_CHECK_EARLY_MS, TimeUnit.MILLISECONDS)
+                return@submit
+            }
+
+            if (guid !in completedGuids) {
+                sendChromeDownloadCommand(module, ACTION_CHROME_CANCEL, guid)
+            }
+            emit(module, "chrome handoff confirmed status=$status bytes=$downloaded")
+        }
+    }
+
+    private fun resumeWithToast(module: XposedModule, guid: String, toast: String) {
+        if (guid !in completedGuids) {
+            sendChromeDownloadCommand(module, ACTION_CHROME_RESUME, guid)
+        }
+        showToast(toast)
+    }
+
+    private fun showToast(msg: String) {
+        val ctx = activeActivityRef.get()?.get() ?: appContextRef.get() ?: return
+        val act = activeActivityRef.get()?.get()
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
+            act.runOnUiThread {
+                runCatching { Toast.makeText(act, msg, Toast.LENGTH_SHORT).show() }
+            }
+        } else {
+            runCatching {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+    }
+
+    private fun sendChromeDownloadCommand(module: XposedModule, action: String, guid: String): Boolean {
+        val ctx = appContextRef.get() ?: activeActivityRef.get()?.get()?.applicationContext ?: return false
+        val shortAction = action.substringAfterLast('.')
+        return runCatching {
+            val intent = Intent(action).apply {
+                component = ComponentName(CHROME_PKG, DOWNLOAD_BROADCAST_MGR)
+                putExtra(EXTRA_CONTENTID_NS, LEGACY_DOWNLOAD_NS)
+                putExtra(EXTRA_CONTENTID_ID, guid)
+                putExtra(EXTRA_IS_OTR, false)
+            }
+            val comp = ctx.startService(intent)
+            module.log(Log.INFO, TAG, "cmd=$shortAction ok=${comp != null} guid=${guid.take(8)}")
+            comp != null
+        }.getOrElse { err ->
+            emit(module, "chrome cmd=$shortAction err=${err.javaClass.simpleName}:${err.message}")
+            false
+        }
+    }
+
+    private fun refreshConfigNow(module: XposedModule) {
+        val resolver = resolverRef.get() ?: return
+        cachedConfigAtMs.set(System.currentTimeMillis())
+        runCatching {
+            val b = resolver.call(BRIDGE_URI, "get_config", null, null) ?: return
+            cachedConfig.set(
+                ChromeInterceptPolicy.ChromeConfig(
+                    interceptEnabled = b.getBoolean("enabled", false),
+                    chromeEnabled = b.getBoolean("chrome_enabled", false),
+                    pauseUntilMs = b.getLong("pause_until_ms", 0L),
+                    minSizeBytes = b.getLong("min_size_bytes", 128L * 1024L),
+                ),
+            )
+        }.onFailure {
+            module.log(Log.WARN, TAG, "get_config err: ${it.message}")
+            cachedConfig.set(ChromeInterceptPolicy.ChromeConfig())
+        }
+    }
 
     private fun dumpSignatures(
         module: XposedModule,
@@ -271,9 +707,7 @@ object ChromeHookSpike {
             if (found.isEmpty()) {
                 emitMeta(module, "MISS $shortCls.$mn")
             } else {
-                found.forEach { m ->
-                    emitMeta(module, "SIG $shortCls.$mn(${sig(m)})")
-                }
+                found.forEach { m -> emitMeta(module, "SIG $shortCls.$mn(${sig(m)})") }
             }
         }
     }
@@ -291,7 +725,7 @@ object ChromeHookSpike {
             cls.declaredMethods.filter { it.name == methodName }.forEach { method ->
                 runCatching { module.deoptimize(method) }
                 module.hook(method)
-                    .setId("phantomfetch.chrome.spike.$shortCls.$methodName.${sig(method).hashCode()}")
+                    .setId("phantomfetch.chrome.$shortCls.$methodName.${sig(method).hashCode()}")
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain -> handler(method, chain) }
             }
@@ -309,7 +743,6 @@ object ChromeHookSpike {
         if (obj is String) return obj
         val cls = obj.javaClass
 
-        // Fast path: cached String field discovered on first URL-bearing GURL.
         cachedGurlField.get()?.let { field ->
             val v = runCatching { field.get(obj) as? String }.getOrNull()
             if (v != null) return v
@@ -323,20 +756,8 @@ object ChromeHookSpike {
                 .toList()
         }.getOrDefault(emptyList())
 
-        // Log metadata only (NEVER invoke any method).
         if (gurlFieldsLogged.compareAndSet(false, true)) {
-            val strMethods = runCatching {
-                cls.declaredMethods
-                    .filter {
-                        it.parameterCount == 0 &&
-                            it.returnType == String::class.java &&
-                            !Modifier.isStatic(it.modifiers) &&
-                            it.name != "toString"
-                    }
-                    .map { it.name }
-                    .distinct()
-            }.getOrDefault(emptyList())
-            emitMeta(module, "GURL cls=${cls.name} strF=${strFields.map { it.name }} strM=$strMethods")
+            emitMeta(module, "GURL cls=${cls.name} strF=${strFields.map { it.name }}")
         }
 
         var bestField: Field? = null
@@ -353,11 +774,11 @@ object ChromeHookSpike {
         }
         if (bestField != null) {
             if (cachedGurlField.compareAndSet(null, bestField) && gurlSpecChecked.compareAndSet(false, true)) {
-                emitMeta(module, "GURL_FIELD=${bestField.name} len=${bestVal.length}")
+                emitMeta(module, "GURL_FIELD=${bestField.name}")
             }
             return bestVal
         }
-        return obj.toString()
+        return ""
     }
 
     private fun isUrlLike(v: String): Boolean =
