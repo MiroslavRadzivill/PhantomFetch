@@ -75,20 +75,20 @@ android {
 
     sourceSets {
         getByName("lite") {
-            java.srcDir("src/aria2Stub/java")
-            java.srcDir("src/ytdlpStub/java")
+            kotlin.directories.add("src/aria2Stub/java")
+            kotlin.directories.add("src/ytdlpStub/java")
         }
         getByName("aria2") {
-            java.srcDir("src/aria2Shared/java")
-            java.srcDir("src/ytdlpStub/java")
+            kotlin.directories.add("src/aria2Shared/java")
+            kotlin.directories.add("src/ytdlpStub/java")
         }
         getByName("full") {
-            java.srcDir("src/aria2Stub/java")
-            java.srcDir("src/ytdlpShared/java")
+            kotlin.directories.add("src/aria2Stub/java")
+            kotlin.directories.add("src/ytdlpShared/java")
         }
         getByName("max") {
-            java.srcDir("src/aria2Shared/java")
-            java.srcDir("src/ytdlpShared/java")
+            kotlin.directories.add("src/aria2Shared/java")
+            kotlin.directories.add("src/ytdlpShared/java")
         }
     }
 
