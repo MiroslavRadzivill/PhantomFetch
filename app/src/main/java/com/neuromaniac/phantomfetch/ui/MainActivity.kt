@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -153,7 +156,7 @@ class MainActivity : ComponentActivity() {
                     onEnqueueUrl = { rawUrl -> enqueueUrl(app, rawUrl) },
                     onPickTorrent = {
                         if (!Aria2Engine.isAvailable) {
-                            Toast.makeText(this, "Для .torrent нужна сборка aria2", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, getString(R.string.toast_need_aria2_torrent), Toast.LENGTH_SHORT).show()
                         } else {
                             torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
                         }
@@ -191,7 +194,7 @@ class MainActivity : ComponentActivity() {
             if (!ok) {
                 tmpFile.delete()
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "Не удалось прочитать .torrent файл", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_torrent_read_err), Toast.LENGTH_SHORT).show()
                 }
                 return@launch
             }
@@ -219,7 +222,7 @@ class MainActivity : ComponentActivity() {
             if (existing != null) {
                 withContext(Dispatchers.Main) {
                     DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
-                    Toast.makeText(this@MainActivity, "Уже в очереди: ${existing.fileName}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_already_queued, existing.fileName), Toast.LENGTH_SHORT).show()
                 }
                 return@launch
             }
@@ -247,7 +250,7 @@ class MainActivity : ComponentActivity() {
             )
             withContext(Dispatchers.Main) {
                 DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
-                Toast.makeText(this@MainActivity, "Торрент добавлен в очередь", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, getString(R.string.toast_torrent_added), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -257,13 +260,13 @@ class MainActivity : ComponentActivity() {
         val lower = url.lowercase()
         val isSpecial = lower.startsWith("magnet:") || lower.startsWith("ed2k://") || lower.startsWith("sftp://")
         if (!lower.startsWith("http://") && !lower.startsWith("https://") && !isSpecial) {
-            Toast.makeText(this, "Вставь http/https/magnet/sftp/ed2k ссылку", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_invalid_url), Toast.LENGTH_SHORT).show()
             return
         }
         lifecycleScope.launch {
             val existing = app.db.downloadDao().findActiveByCanonicalUrl(FetchBridgeProvider.canonicalizeUrl(url))
             if (existing != null) {
-                Toast.makeText(this@MainActivity, "Уже в очереди: ${existing.fileName}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, getString(R.string.toast_already_queued, existing.fileName), Toast.LENGTH_SHORT).show()
                 return@launch
             }
             if (!isSpecial && (VideoExtractor.isSupportedUrl(url) || VideoExtractor.isYtDlpPlatformUrl(url))) {
@@ -293,7 +296,7 @@ class MainActivity : ComponentActivity() {
             )
             app.db.downloadDao().upsert(task)
             DownloadService.start(this@MainActivity, DownloadService.ACTION_PROCESS_QUEUE)
-            Toast.makeText(this@MainActivity, "Добавлено в очередь", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@MainActivity, getString(R.string.toast_added_queue), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -311,7 +314,7 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(intent)
         }.onFailure {
-            Toast.makeText(this, "Не удалось открыть файл", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_open_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -322,7 +325,7 @@ class MainActivity : ComponentActivity() {
                 putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "Поделиться"))
+            startActivity(Intent.createChooser(intent, getString(R.string.btn_share)))
         }
     }
 
@@ -498,9 +501,9 @@ private fun PhantomFetchShell(
         ) {
             Text(
                 text = when (selectedTab) {
-                    0 -> "Загрузки"
-                    1 -> "История"
-                    else -> "Настройки"
+                    0 -> stringResource(R.string.tab_downloads)
+                    1 -> stringResource(R.string.tab_history)
+                    else -> stringResource(R.string.tab_settings)
                 },
                 style = MaterialTheme.typography.headlineMedium,
                 color = c.textPrimary,
@@ -526,7 +529,7 @@ private fun PhantomFetchShell(
                     ) {
                         Icon(
                             imageVector = if (hasRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (hasRunning) "Пауза всем" else "Пуск всем",
+                            contentDescription = stringResource(if (hasRunning) R.string.btn_pause_all else R.string.btn_resume_all),
                             tint = c.textPrimary,
                             modifier = Modifier.size(19.dp),
                         )
@@ -552,10 +555,10 @@ private fun PhantomFetchShell(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = when {
-                                !settings.interceptEnabled -> "Выкл"
-                                isPaused10m -> "Пауза"
-                                xposedStatus.downloadProviderInScope -> "Хук"
-                                else -> "Офлайн"
+                                !settings.interceptEnabled -> stringResource(R.string.badge_off)
+                                isPaused10m -> stringResource(R.string.badge_pause)
+                                xposedStatus.downloadProviderInScope -> stringResource(R.string.badge_hook)
+                                else -> stringResource(R.string.badge_offline)
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = c.textSecondary,
@@ -567,7 +570,7 @@ private fun PhantomFetchShell(
                         containerColor = c.surfaceElevated,
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (isPaused10m) "Возобновить перехват" else "Пауза перехвата на 10 мин", color = c.textPrimary) },
+                            text = { Text(stringResource(if (isPaused10m) R.string.btn_pause_10m_resume else R.string.btn_pause_10m), color = c.textPrimary) },
                             onClick = {
                                 showStatusMenu = false
                                 if (isPaused10m) app.prefs.resumeInterceptNow() else app.prefs.pauseInterceptFor10Minutes()
@@ -575,7 +578,7 @@ private fun PhantomFetchShell(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (settings.interceptEnabled) "Выключить перехват" else "Включить перехват", color = c.textPrimary) },
+                            text = { Text(stringResource(if (settings.interceptEnabled) R.string.btn_toggle_intercept_off else R.string.btn_toggle_intercept_on), color = c.textPrimary) },
                             onClick = {
                                 showStatusMenu = false
                                 app.prefs.update { it.copy(interceptEnabled = !it.interceptEnabled) }
@@ -583,7 +586,7 @@ private fun PhantomFetchShell(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Диагностика и журнал", color = c.accent) },
+                            text = { Text(stringResource(R.string.btn_diagnostics_log), color = c.accent) },
                             onClick = {
                                 showStatusMenu = false
                                 showDiagnostics = true

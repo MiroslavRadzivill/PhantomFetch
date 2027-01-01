@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -123,8 +126,8 @@ fun QueueScreen(
             item(key = "empty") {
                 EmptyStateView(
                     icon = Icons.Rounded.Download,
-                    title = "Очередь свободна",
-                    subtitle = "Вставь ссылку, magnet или открой .torrent.\nСистемные загрузки (DownloadManager) перехватываются автоматически.",
+                    title = stringResource(R.string.queue_empty_title),
+                    subtitle = stringResource(R.string.queue_empty_sub),
                     clipboardPreview = clipboardPreview,
                     onPasteClipboard = onPasteClipboard,
                     onAddLink = onAddLink,
@@ -135,7 +138,7 @@ fun QueueScreen(
 
         if (active.isNotEmpty()) {
             if (queued.isNotEmpty() || paused.isNotEmpty() || failed.isNotEmpty()) {
-                item(key = "hdr_active") { SectionHeader("АКТИВНЫЕ", "${active.size}") }
+                item(key = "hdr_active") { SectionHeader(stringResource(R.string.sec_active), "${active.size}") }
             }
             items(active, key = { it.id }) { task ->
                 SwipeableQueueCard(
@@ -151,7 +154,7 @@ fun QueueScreen(
         }
 
         if (queued.isNotEmpty()) {
-            item(key = "hdr_queued") { SectionHeader("В ОЧЕРЕДИ", "${queued.size}") }
+            item(key = "hdr_queued") { SectionHeader(stringResource(R.string.sec_queued), "${queued.size}") }
             items(queued, key = { it.id }) { task ->
                 SwipeableQueueCard(
                     task = task,
@@ -166,7 +169,7 @@ fun QueueScreen(
         }
 
         if (paused.isNotEmpty()) {
-            item(key = "hdr_paused") { SectionHeader("НА ПАУЗЕ", "${paused.size}") }
+            item(key = "hdr_paused") { SectionHeader(stringResource(R.string.sec_paused), "${paused.size}") }
             items(paused, key = { it.id }) { task ->
                 SwipeableQueueCard(
                     task = task,
@@ -181,7 +184,7 @@ fun QueueScreen(
         }
 
         if (failed.isNotEmpty()) {
-            item(key = "hdr_failed") { SectionHeader("ОШИБКИ", "${failed.size}") }
+            item(key = "hdr_failed") { SectionHeader(stringResource(R.string.sec_errors), "${failed.size}") }
             items(failed, key = { it.id }) { task ->
                 SwipeableQueueCard(
                     task = task,
@@ -313,10 +316,12 @@ private fun QueueTaskCard(
     } else {
         null
     }
-    val telemetry = remember(task.status, task.downloadedBytes, task.totalBytes, task.speedBps, eta, task.errorMessage) {
+    val errFallback = stringResource(R.string.task_download_error)
+    val waitNetFmt = stringResource(R.string.task_waiting_network, DisplayFormatters.formatBytes(task.downloadedBytes))
+    val telemetry = remember(task.status, task.downloadedBytes, task.totalBytes, task.speedBps, eta, task.errorMessage, errFallback, waitNetFmt) {
         when (task.status) {
-            DownloadStatus.FAILED -> task.errorMessage?.lineSequence()?.firstOrNull()?.take(90) ?: "Ошибка загрузки"
-            DownloadStatus.WAITING_NETWORK -> "Ждёт сеть • ${DisplayFormatters.formatBytes(task.downloadedBytes)}"
+            DownloadStatus.FAILED -> task.errorMessage?.lineSequence()?.firstOrNull()?.take(90) ?: errFallback
+            DownloadStatus.WAITING_NETWORK -> waitNetFmt
             else -> buildString {
                 append(DisplayFormatters.formatBytes(task.downloadedBytes))
                 if (task.totalBytes > 0L) append(" / ${DisplayFormatters.formatBytes(task.totalBytes)}")
@@ -404,7 +409,7 @@ private fun QueueTaskCard(
                         }
                         Icon(
                             imageVector = icon,
-                            contentDescription = if (st == DownloadStatus.RUNNING) "Пауза" else "Продолжить",
+                            contentDescription = stringResource(if (st == DownloadStatus.RUNNING) R.string.btn_pause else R.string.btn_resume),
                             tint = if (st == DownloadStatus.RUNNING || st == DownloadStatus.QUEUED) c.textPrimary else c.accent,
                             modifier = Modifier.size(20.dp),
                         )

@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,22 +81,22 @@ fun HistoryScreen(
 ) {
     val c = FetchTheme.colors
     var query by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Все") }
+    var category by remember { mutableStateOf("ALL") }
     var confirmClear by remember { mutableStateOf(false) }
 
     val categories = listOf(
-        "Все" to "Все",
+        "ALL" to stringResource(R.string.cat_all),
         "APK" to "APK",
-        "Video" to "Видео",
-        "Archives" to "Архивы",
-        "Torrents" to "Торренты",
-        "Other" to "Прочее",
+        "Video" to stringResource(R.string.cat_video),
+        "Archives" to stringResource(R.string.cat_archives),
+        "Torrents" to stringResource(R.string.cat_torrents),
+        "Other" to stringResource(R.string.cat_other),
     )
 
     val filtered = remember(items, query, category) {
         val q = query.trim().lowercase()
         items.filter { task ->
-            val matchCat = category == "Все" || task.subDir.startsWith(category, ignoreCase = true)
+            val matchCat = category == "ALL" || task.subDir.startsWith(category, ignoreCase = true)
             val matchQ = q.isEmpty() ||
                 task.fileName.lowercase().contains(q) ||
                 task.sourcePackage?.lowercase()?.contains(q) == true ||
@@ -103,7 +106,7 @@ fun HistoryScreen(
     }
     val grouped = remember(filtered) {
         val now = System.currentTimeMillis()
-        filtered.groupBy { DisplayFormatters.dateGroupLabel(it.updatedAtMs, now) }
+        filtered.groupBy { DisplayFormatters.dateGroup(it.updatedAtMs, now) }
     }
     val totalBytes = remember(filtered) {
         filtered.sumOf { it.totalBytes.takeIf { b -> b > 0L } ?: it.downloadedBytes }
@@ -130,7 +133,7 @@ fun HistoryScreen(
                     Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
-                            Text("Поиск по имени или приложению", color = c.textTertiary, style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.hist_search_hint), color = c.textTertiary, style = MaterialTheme.typography.bodyMedium)
                         }
                         BasicTextField(
                             value = query,
@@ -143,7 +146,7 @@ fun HistoryScreen(
                     }
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, "Очистить", tint = c.textSecondary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, stringResource(R.string.btn_clear), tint = c.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -184,12 +187,12 @@ fun HistoryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${filtered.size} шт. • ${DisplayFormatters.formatBytes(totalBytes)}",
+                        text = stringResource(R.string.hist_summary_fmt, filtered.size, DisplayFormatters.formatBytes(totalBytes)),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                     )
                     Text(
-                        text = "Очистить список",
+                        text = stringResource(R.string.btn_clear_list),
                         style = MaterialTheme.typography.labelMedium,
                         color = c.danger,
                         modifier = Modifier.clickable { confirmClear = true },
@@ -202,25 +205,30 @@ fun HistoryScreen(
             item(key = "empty") {
                 EmptyStateView(
                     icon = Icons.Rounded.History,
-                    title = "История пуста",
-                    subtitle = "Завершённые файлы и торренты появятся здесь.\nИх можно открыть, отправить или удалить с диска.",
+                    title = stringResource(R.string.hist_empty_title),
+                    subtitle = stringResource(R.string.hist_empty_sub),
                 )
             }
         } else if (filtered.isEmpty()) {
             item(key = "empty_filter") {
                 EmptyStateView(
                     icon = Icons.Rounded.Search,
-                    title = "Ничего не найдено",
-                    subtitle = "Попробуй изменить запрос или выбрать категорию «Все».",
+                    title = stringResource(R.string.hist_no_match_title),
+                    subtitle = stringResource(R.string.hist_no_match_sub),
                 )
             }
         } else {
-            val order = listOf("СЕГОДНЯ", "ВЧЕРА", "НА ЭТОЙ НЕДЕЛЕ", "РАНЕЕ")
-            order.forEach { label ->
-                val groupItems = grouped[label] ?: return@forEach
-                item(key = "grp_$label") {
+            val order = listOf(
+                DisplayFormatters.DateGroup.TODAY to R.string.bucket_today,
+                DisplayFormatters.DateGroup.YESTERDAY to R.string.bucket_yesterday,
+                DisplayFormatters.DateGroup.WEEK to R.string.bucket_week,
+                DisplayFormatters.DateGroup.EARLIER to R.string.bucket_earlier,
+            )
+            order.forEach { (grp, resId) ->
+                val groupItems = grouped[grp] ?: return@forEach
+                item(key = "grp_${grp.name}") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SectionHeader(label, "${groupItems.size}")
+                        SectionHeader(stringResource(resId), "${groupItems.size}")
                         GroupedListContainer {
                             groupItems.forEachIndexed { idx, task ->
                                 SwipeableHistoryRow(
@@ -246,10 +254,10 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             containerColor = c.surfaceElevated,
-            title = { Text("Очистить список истории?", color = c.textPrimary) },
+            title = { Text(stringResource(R.string.dlg_clear_history_title), color = c.textPrimary) },
             text = {
                 Text(
-                    "Записи исчезнут из приложения. Сами скачанные файлы останутся в папке Download.",
+                    stringResource(R.string.dlg_clear_history_body),
                     color = c.textSecondary,
                 )
             },
@@ -260,10 +268,10 @@ fun HistoryScreen(
                         onClearAllRecords()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = c.danger, contentColor = Color.White),
-                ) { Text("Очистить") }
+                ) { Text(stringResource(R.string.btn_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Отмена", color = c.textSecondary) }
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.btn_cancel), color = c.textSecondary) }
             },
         )
     }
@@ -358,7 +366,7 @@ private fun SwipeableHistoryRow(
                             .clickable(onClick = onShare),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Share, "Поделиться", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Share, stringResource(R.string.btn_share), tint = c.textSecondary, modifier = Modifier.size(18.dp))
                     }
                 } else if (DisplayFormatters.clipSupported(task.originalUrl)) {
                     Box(
@@ -368,7 +376,7 @@ private fun SwipeableHistoryRow(
                             .clickable(onClick = onRedownload),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Refresh, "Скачать снова", tint = c.accent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Refresh, stringResource(R.string.btn_download_again), tint = c.accent, modifier = Modifier.size(18.dp))
                     }
                 }
                 Box(
@@ -378,7 +386,7 @@ private fun SwipeableHistoryRow(
                         .clickable(onClick = onRequestDelete),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, "Удалить", tint = c.textTertiary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.btn_delete), tint = c.textTertiary, modifier = Modifier.size(18.dp))
                 }
             }
         },

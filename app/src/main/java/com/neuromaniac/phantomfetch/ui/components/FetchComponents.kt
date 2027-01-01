@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -138,7 +141,7 @@ fun FloatingGlassDock(
             )
             Row(modifier = Modifier.fillMaxSize()) {
                 DockTabItem(
-                    label = "Загрузки",
+                    label = stringResource(R.string.tab_downloads),
                     icon = Icons.Rounded.Download,
                     badgeCount = queueCount,
                     selected = selectedTab == 0,
@@ -148,7 +151,7 @@ fun FloatingGlassDock(
                     onSelectTab(0)
                 }
                 DockTabItem(
-                    label = "История",
+                    label = stringResource(R.string.tab_history),
                     icon = Icons.Rounded.History,
                     badgeCount = if (historyCount > 0 && selectedTab != 1) 0 else 0,
                     selected = selectedTab == 1,
@@ -158,7 +161,7 @@ fun FloatingGlassDock(
                     onSelectTab(1)
                 }
                 DockTabItem(
-                    label = "Настройки",
+                    label = stringResource(R.string.tab_settings),
                     icon = Icons.Rounded.Settings,
                     badgeCount = 0,
                     selected = selectedTab == 2,
@@ -184,7 +187,7 @@ fun FloatingGlassDock(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "Добавить",
+                contentDescription = stringResource(R.string.btn_add),
                 tint = c.onAccent,
                 modifier = Modifier.size(28.dp),
             )
@@ -276,7 +279,7 @@ fun SpeedHeroCard(
             ) {
                 Column {
                     Text(
-                        text = "СКОРОСТЬ",
+                        text = stringResource(R.string.speed_label),
                         style = MaterialTheme.typography.labelSmall,
                         color = c.textTertiary,
                     )
@@ -290,14 +293,14 @@ fun SpeedHeroCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "Активных: $activeCount",
+                        text = stringResource(R.string.speed_active_count, activeCount),
                         style = MaterialTheme.typography.labelMedium,
                         color = c.textSecondary,
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = etaText?.let { "Осталось ~$it" } ?: "Ожидание потока",
+                        text = etaText?.let { stringResource(R.string.speed_eta, it) } ?: stringResource(R.string.speed_waiting),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (etaText != null) c.accent else c.textTertiary,
                         maxLines = 1,
@@ -701,7 +704,7 @@ fun DeleteConfirmDialog(
         },
         title = {
             Text(
-                text = if (isCompleted) "Удалить из истории?" else "Удалить загрузку?",
+                text = stringResource(if (isCompleted) R.string.dlg_delete_history_title else R.string.dlg_delete_task_title),
                 color = c.textPrimary,
                 style = MaterialTheme.typography.titleLarge,
             )
@@ -740,7 +743,7 @@ fun DeleteConfirmDialog(
                             ),
                         )
                         Text(
-                            text = if (isCompleted) "Также удалить файл с устройства" else "Также удалить скачанные части с диска",
+                            text = stringResource(if (isCompleted) R.string.dlg_delete_file_check else R.string.dlg_delete_parts_check),
                             color = if (deleteWithFile) c.danger else c.textPrimary,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
@@ -758,7 +761,7 @@ fun DeleteConfirmDialog(
                 ),
             ) {
                 Text(
-                    text = if (deleteWithFile) "Удалить с файлом" else "Удалить",
+                    text = stringResource(if (deleteWithFile) R.string.btn_delete_with_file else R.string.btn_delete),
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -766,7 +769,7 @@ fun DeleteConfirmDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Отмена", color = c.textSecondary)
+                Text(stringResource(R.string.btn_cancel), color = c.textSecondary)
             }
         },
     )
@@ -820,7 +823,7 @@ fun EmptyStateView(
                     Icon(Icons.Rounded.ContentPaste, null, tint = c.accent, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Найдена ссылка в буфере", style = MaterialTheme.typography.labelMedium, color = c.accent)
+                        Text(stringResource(R.string.clip_found), style = MaterialTheme.typography.labelMedium, color = c.accent)
                         Text(
                             clipboardPreview,
                             style = MaterialTheme.typography.bodySmall,
@@ -846,7 +849,7 @@ fun EmptyStateView(
                     ) {
                         Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Ссылка", maxLines = 1, softWrap = false)
+                        Text(stringResource(R.string.clip_link_label), maxLines = 1, softWrap = false)
                     }
                 }
                 if (onPickTorrent != null) {

@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -122,7 +125,7 @@ fun AddTaskSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Новая загрузка", style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
+            Text(stringResource(R.string.sheet_new_download), style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
 
             if (!clipboardPreview.isNullOrBlank() && url.isBlank()) {
                 Row(
@@ -139,7 +142,7 @@ fun AddTaskSheet(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Из буфера • ${DisplayFormatters.protocolLabel(clipboardPreview)}",
+                            text = stringResource(R.string.clip_from_fmt, DisplayFormatters.protocolLabel(clipboardPreview)),
                             style = MaterialTheme.typography.labelMedium,
                             color = c.accent,
                             fontWeight = FontWeight.SemiBold,
@@ -152,7 +155,7 @@ fun AddTaskSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text("Пуск", style = MaterialTheme.typography.labelMedium, color = c.accent, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.btn_add), style = MaterialTheme.typography.labelMedium, color = c.accent, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -174,7 +177,7 @@ fun AddTaskSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Скачать", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text(stringResource(R.string.btn_download), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
                 if (Aria2Engine.isAvailable) {
                     OutlinedButton(
@@ -194,7 +197,7 @@ fun AddTaskSheet(
             }
 
             Text(
-                text = if (showAdvanced) "Подсказка ⌃" else "Подсказка по ссылкам ⌄",
+                text = stringResource(if (showAdvanced) R.string.sheet_url_hint_hide else R.string.sheet_url_hint_show),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.textTertiary,
                 modifier = Modifier
@@ -203,7 +206,7 @@ fun AddTaskSheet(
             )
             AnimatedVisibility(visible = showAdvanced) {
                 Text(
-                    text = "Прямые файлы, HLS (.m3u8), DASH (.mpd), Metalink 4, SFTP, eD2k, Magnet и .torrent скачиваются через движок aria2-next с докачкой и проверкой целостности. Для Chrome работает прямой перехват (или «Поделиться → PhantomFetch»).",
+                    text = stringResource(R.string.sheet_url_hint_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                 )
@@ -287,9 +290,9 @@ fun TaskDetailSheet(
             val fileCount = live?.files?.size ?: 0
             SegmentedToggle(
                 options = listOf(
-                    0 to "Обзор",
-                    1 to if (fileCount > 0) "Файлы ($fileCount)" else "Файлы",
-                    2 to "Сеть",
+                    0 to stringResource(R.string.sheet_tab_overview),
+                    1 to if (fileCount > 0) stringResource(R.string.sheet_tab_files_fmt, fileCount) else stringResource(R.string.sheet_tab_files),
+                    2 to stringResource(R.string.sheet_tab_network),
                 ),
                 selected = subTab,
                 onSelect = { subTab = it },
@@ -330,16 +333,16 @@ fun TaskDetailSheet(
                             )
                         }
                         GroupedListContainer {
-                            DetailMetaRow("Файл", task.fileName, copyable = true, context = context)
+                            DetailMetaRow(stringResource(R.string.sheet_label_file), task.fileName, copyable = true, context = context)
                             GroupHairline()
-                            DetailMetaRow("Папка", "Download/PhantomFetch/${task.subDir}")
+                            DetailMetaRow(stringResource(R.string.sheet_label_folder), "Download/PhantomFetch/${task.subDir}")
                             task.sourcePackage?.takeIf { it.isNotBlank() }?.let { pkg ->
                                 GroupHairline()
-                                DetailMetaRow("Источник", pkg)
+                                DetailMetaRow(stringResource(R.string.sheet_label_source), pkg)
                             }
                             if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                                 GroupHairline()
-                                DetailMetaRow("Ошибка", task.errorMessage, valueColor = c.danger, copyable = true, context = context)
+                                DetailMetaRow(stringResource(R.string.sheet_label_error), task.errorMessage, valueColor = c.danger, copyable = true, context = context)
                             }
                         }
                     }
@@ -348,7 +351,7 @@ fun TaskDetailSheet(
                         val files = live?.files.orEmpty()
                         if (files.isEmpty()) {
                             Text(
-                                text = "Список файлов появится, когда торрент получит метаданные или для HTTP-файла.",
+                                text = stringResource(R.string.sheet_files_empty),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.textSecondary,
                                 modifier = Modifier.padding(vertical = 12.dp),
@@ -392,7 +395,7 @@ fun TaskDetailSheet(
                                             if (sel) f.index else null
                                         }
                                         if (picked.isEmpty()) {
-                                            Toast.makeText(context, "Выбери хотя бы один файл", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, context.getString(R.string.sheet_pick_one_file), Toast.LENGTH_SHORT).show()
                                             return@Button
                                         }
                                         applyingFiles = true
@@ -404,7 +407,7 @@ fun TaskDetailSheet(
                                             selectedOverride.clear()
                                             Toast.makeText(
                                                 context,
-                                                if (ok) "Выбор файлов применён" else "Не удалось изменить выбор файлов",
+                                                context.getString(if (ok) R.string.sheet_files_applied else R.string.sheet_files_apply_err),
                                                 Toast.LENGTH_SHORT,
                                             ).show()
                                         }
@@ -413,7 +416,7 @@ fun TaskDetailSheet(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(if (applyingFiles) "Применяю..." else "Применить выбор файлов")
+                                    Text(stringResource(if (applyingFiles) R.string.btn_applying else R.string.btn_apply_files))
                                 }
                             }
                         }
@@ -421,16 +424,16 @@ fun TaskDetailSheet(
 
                     2 -> {
                         GroupedListContainer {
-                            DetailMetaRow("Скорость загрузки", DisplayFormatters.formatSpeed(task.speedBps))
+                            DetailMetaRow(stringResource(R.string.sheet_dl_speed), DisplayFormatters.formatSpeed(task.speedBps))
                             GroupHairline()
-                            DetailMetaRow("Скорость отдачи", DisplayFormatters.formatSpeed(live?.uploadSpeedBps ?: 0L))
+                            DetailMetaRow(stringResource(R.string.sheet_ul_speed), DisplayFormatters.formatSpeed(live?.uploadSpeedBps ?: 0L))
                             GroupHairline()
-                            DetailMetaRow("Пиры / Сиды", "${live?.peers ?: 0} / ${live?.seeders ?: 0}")
+                            DetailMetaRow(stringResource(R.string.sheet_peers_seeds), "${live?.peers ?: 0} / ${live?.seeders ?: 0}")
                             GroupHairline()
-                            DetailMetaRow("Отдано", DisplayFormatters.formatBytes(live?.uploadedBytes ?: 0L))
+                            DetailMetaRow(stringResource(R.string.sheet_uploaded), DisplayFormatters.formatBytes(live?.uploadedBytes ?: 0L))
                             live?.torrentState?.let { st ->
                                 GroupHairline()
-                                DetailMetaRow("Состояние BT", st)
+                                DetailMetaRow(stringResource(R.string.sheet_bt_state), st)
                             }
                             live?.infoHash?.let { hash ->
                                 GroupHairline()
@@ -454,7 +457,7 @@ fun TaskDetailSheet(
                         ) {
                             Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Открыть", maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.btn_open), maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = { onShare(uri, task.mimeType) },
@@ -475,7 +478,7 @@ fun TaskDetailSheet(
                         ) {
                             Icon(Icons.Rounded.Pause, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Пауза", maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.btn_pause), maxLines = 1, softWrap = false)
                         }
                     }
                     else -> {
@@ -490,11 +493,11 @@ fun TaskDetailSheet(
                         ) {
                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Продолжить", maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.btn_resume), maxLines = 1, softWrap = false)
                         }
                         if (task.status == DownloadStatus.FAILED && task.url.startsWith("http")) {
                             OutlinedButton(onClick = onHotSwap, shape = RoundedCornerShape(14.dp)) {
-                                Icon(Icons.Rounded.Link, "Заменить ссылку", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Link, stringResource(R.string.btn_replace_url), modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -504,7 +507,7 @@ fun TaskDetailSheet(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = c.danger),
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, "Удалить", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.btn_delete), modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -527,7 +530,7 @@ private fun DetailMetaRow(
                 if (context != null) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText(label, value))
-                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.toast_copied), Toast.LENGTH_SHORT).show()
                 }
             }
             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -561,6 +564,7 @@ fun DiagnosticsSheet(
     onDismiss: () -> Unit,
 ) {
     val c = FetchTheme.colors
+    val diagContext = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var hookEvents by remember { mutableStateOf(FetchBridgeProvider.getHookEvents(app)) }
@@ -581,15 +585,15 @@ fun DiagnosticsSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Диагностика", style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
+            Text(stringResource(R.string.diag_title), style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
 
             if (Aria2Engine.isAvailable) {
                 GroupedListContainer {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Движок aria2-next", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                            Text(stringResource(R.string.diag_aria2_title), style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                             TinyBadge(
-                                label = if (aria2Version != null) "v$aria2Version" else "СПИТ",
+                                label = if (aria2Version != null) "v$aria2Version" else stringResource(R.string.badge_sleep),
                                 color = if (aria2Version != null) c.success else c.textSecondary,
                             )
                         }
@@ -597,7 +601,7 @@ fun DiagnosticsSheet(
                             if (aria2Version != null) {
                                 "HTTP(S) • Magnet • .torrent • SFTP • eD2k • HLS • DASH • Metalink 4"
                             } else {
-                                "Спит до первой загрузки — экономит RAM и батарею"
+                                stringResource(R.string.diag_aria2_sleep_desc)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
@@ -606,20 +610,20 @@ fun DiagnosticsSheet(
                             Button(
                                 onClick = {
                                     onRefreshAria2()
-                                    feedback = "Проверка запущена"
+                                    feedback = diagContext.getString(R.string.diag_check_started)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                            ) { Text("Проверить") }
+                            ) { Text(stringResource(R.string.btn_check)) }
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         withContext(Dispatchers.IO) { Aria2Engine.saveSession(app) }
-                                        feedback = "Сессия сохранена"
+                                        feedback = diagContext.getString(R.string.diag_session_saved)
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                            ) { Text("Сохранить сессию") }
+                            ) { Text(stringResource(R.string.btn_save_session)) }
                         }
                     }
                 }
@@ -633,14 +637,14 @@ fun DiagnosticsSheet(
                 GroupedListContainer {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Движок yt-dlp", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                            Text(stringResource(R.string.diag_ytdlp_title), style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                             TinyBadge(
-                                label = ytVersion ?: "ГОТОВ",
+                                label = ytVersion ?: stringResource(R.string.badge_ready),
                                 color = c.success,
                             )
                         }
                         Text(
-                            "Python + yt-dlp + FFmpeg (1000+ видеосайтов, автообновление .pyz).",
+                            stringResource(R.string.diag_ytdlp_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -652,12 +656,12 @@ fun DiagnosticsSheet(
                                     val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = false) }
                                     ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
                                     ytUpdating = false
-                                    feedback = res.getOrElse { it.message ?: "Ошибка обновления yt-dlp" }
+                                    feedback = res.getOrElse { it.message ?: diagContext.getString(R.string.settings_ytdlp_update_err) }
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                        ) { Text(if (ytUpdating) "Обновляем..." else "Обновить yt-dlp") }
+                        ) { Text(stringResource(if (ytUpdating) R.string.settings_ytdlp_updating else R.string.settings_ytdlp_update_btn)) }
                     }
                 }
             }
@@ -666,41 +670,40 @@ fun DiagnosticsSheet(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     DiagStatusRow(
                         ok = xposedStatus.connected,
-                        title = "Модуль LSPosed",
-                        subtitle = if (xposedStatus.connected) "Подключён" else "Включи PhantomFetch в LSPosed Manager",
+                        title = stringResource(R.string.diag_lsp_title),
+                        subtitle = stringResource(if (xposedStatus.connected) R.string.diag_lsp_ok else R.string.diag_lsp_off),
                     )
                     DiagStatusRow(
                         ok = xposedStatus.downloadProviderInScope,
                         title = "DownloadManager ($DM_PROVIDER_PKG)",
                         subtitle = if (xposedStatus.downloadProviderInScope) {
-                            "Активен для браузеров и приложений через DownloadManager"
+                            stringResource(R.string.diag_dm_ok)
                         } else {
-                            "Добавь в скоуп LSPosed"
+                            stringResource(R.string.diag_dm_off)
                         },
                     )
                     if (!xposedStatus.downloadProviderInScope) {
                         Button(
                             onClick = {
                                 app.xposed.requestDownloadProviderScope { ok, msg ->
-                                    feedback = if (ok) "Готово — перезапусти Загрузки" else (msg ?: "Отклонено")
+                                    feedback = if (ok) diagContext.getString(R.string.diag_scope_done) else (msg ?: diagContext.getString(R.string.diag_scope_denied))
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                        ) { Text("Запросить скоуп") }
+                        ) { Text(stringResource(R.string.btn_request_scope)) }
                     }
                     DiagStatusRow(
                         ok = xposedStatus.clipboardInScope,
-                        title = "Буфер обмена (10 сек)",
-                        subtitle = if (xposedStatus.clipboardInScope) "Активна" else "Опционально: нужен системный скоуп android",
+                        title = stringResource(R.string.diag_clip_title),
+                        subtitle = stringResource(if (xposedStatus.clipboardInScope) R.string.diag_clip_ok else R.string.diag_clip_off),
                     )
                 }
             }
 
             feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.accent) }
 
-            SectionHeader("ЖУРНАЛ ХУКА")
-            val diagContext = LocalContext.current
+            SectionHeader(stringResource(R.string.diag_hook_log))
             var chromeMeta by remember { mutableStateOf(FetchBridgeProvider.getChromeMeta(app)) }
             GroupedListContainer {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -717,31 +720,31 @@ fun DiagnosticsSheet(
                                 }
                                 val cm = diagContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("phantomfetch_log", combined))
-                                Toast.makeText(diagContext, "Журнал скопирован", Toast.LENGTH_SHORT).show()
-                            }) { Text("Копировать", color = c.accent) }
+                                Toast.makeText(diagContext, diagContext.getString(R.string.toast_log_copied), Toast.LENGTH_SHORT).show()
+                            }) { Text(stringResource(R.string.btn_copy), color = c.accent) }
                         }
                         TextButton(onClick = {
                             app.xposed.refreshStatus()
                             hookEvents = FetchBridgeProvider.getHookEvents(app)
                             chromeMeta = FetchBridgeProvider.getChromeMeta(app)
-                        }) { Text("Обновить", color = c.accent) }
+                        }) { Text(stringResource(R.string.btn_refresh), color = c.accent) }
                         if (hookEvents.isNotEmpty() || chromeMeta.isNotBlank()) {
                             TextButton(onClick = {
                                 FetchBridgeProvider.clearHookEvents(app)
                                 FetchBridgeProvider.clearChromeMeta(app)
                                 hookEvents = emptyList()
                                 chromeMeta = ""
-                            }) { Text("Очистить", color = c.danger) }
+                            }) { Text(stringResource(R.string.btn_clear), color = c.danger) }
                         }
                     }
                     if (chromeMeta.isNotBlank()) {
-                        Text("Chrome сигнатуры:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+                        Text(stringResource(R.string.diag_chrome_sigs), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
                         Text(chromeMeta, fontSize = 10.5.sp, color = c.textPrimary, style = FetchTheme.tnumStyle)
                         GroupHairline()
                     }
                     if (hookEvents.isEmpty()) {
                         Text(
-                            "Событий пока нет. После перехвата загрузки здесь появятся записи.",
+                            stringResource(R.string.diag_log_empty),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -787,6 +790,7 @@ fun HotSwapUrlSheet(
     onDismiss: () -> Unit,
 ) {
     val c = FetchTheme.colors
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var newUrl by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -807,9 +811,9 @@ fun HotSwapUrlSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Подставить свежую ссылку", style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
+            Text(stringResource(R.string.hotswap_title), style = MaterialTheme.typography.titleLarge, color = c.textPrimary)
             Text(
-                "Проверим Content-Length + ETag / первые 64 КБ и докачаем остаток без перезапуска.",
+                stringResource(R.string.hotswap_sub),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.textSecondary,
             )
@@ -845,7 +849,7 @@ fun HotSwapUrlSheet(
                             DownloadService.start(app, DownloadService.ACTION_RESUME_TASK, task.id)
                             onDismiss()
                         }.onFailure {
-                            error = it.message ?: "Ссылка не подходит"
+                            error = it.message ?: context.getString(R.string.hotswap_mismatch)
                         }
                     }
                 },
@@ -853,7 +857,7 @@ fun HotSwapUrlSheet(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (busy) "Проверка..." else "Проверить и докачать")
+                Text(stringResource(if (busy) R.string.btn_checking else R.string.btn_check_and_resume))
             }
         }
     }

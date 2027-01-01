@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -79,7 +82,7 @@ class ShareActivity : ComponentActivity() {
             (dataUri.scheme == "content" || dataUri.scheme == "file")
         ) {
             if (!Aria2Engine.isAvailable) {
-                Toast.makeText(this, "Для .torrent нужна сборка PhantomFetch aria2", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.toast_need_aria2_torrent), Toast.LENGTH_LONG).show()
                 finish()
                 return
             }
@@ -111,12 +114,12 @@ class ShareActivity : ComponentActivity() {
                     isHls = false,
                     originalUrl = displayName,
                     canonicalOverride = "torrent:$sha256",
-                    toastOnDone = "Торрент добавлен в очередь",
+                    toastOnDone = getString(R.string.toast_torrent_added),
                     finishAfter = true,
                 )
             } else {
                 tmpFile.delete()
-                Toast.makeText(this, "Не удалось прочитать .torrent файл", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.toast_torrent_read_err), Toast.LENGTH_SHORT).show()
                 finish()
             }
             return
@@ -129,14 +132,14 @@ class ShareActivity : ComponentActivity() {
         }
         val url = urlRegex.find(rawText)?.value
         if (url == null) {
-            Toast.makeText(this, "Ссылка не найдена", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_no_link), Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
         if (Aria2Engine.isTorrentOrSpecial(url)) {
             if (!Aria2Engine.isAvailable && !url.lowercase().startsWith("http")) {
-                Toast.makeText(this, "Для magnet/sftp/ed2k нужна сборка PhantomFetch aria2", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.toast_need_aria2_special), Toast.LENGTH_LONG).show()
                 finish()
                 return
             }
@@ -147,7 +150,7 @@ class ShareActivity : ComponentActivity() {
                 mimeType = null,
                 headers = emptyMap(),
                 isHls = HlsDownloader.isHlsUrl(url),
-                toastOnDone = "PhantomFetch: добавлено в очередь",
+                toastOnDone = getString(R.string.toast_added_queue_app),
                 finishAfter = true,
             )
             return
@@ -162,14 +165,14 @@ class ShareActivity : ComponentActivity() {
                 mimeType = null,
                 headers = emptyMap(),
                 isHls = HlsDownloader.isHlsUrl(url),
-                toastOnDone = "PhantomFetch: добавлено в очередь",
+                toastOnDone = getString(R.string.toast_added_queue_app),
                 finishAfter = true,
             )
             return
         }
         if (needsYtDlp && YtDlpEngine.isAvailable) {
             enqueueDirect(app, url, null, "video/mp4", emptyMap(), false, originalUrl = url, useYtDlp = true)
-            Toast.makeText(this, "yt-dlp: добавлено в очередь", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_ytdlp_added), Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -190,7 +193,7 @@ class ShareActivity : ComponentActivity() {
                 LaunchedEffect(url) {
                     if (needsYtDlp && !YtDlpEngine.isAvailable) {
                         loading = false
-                        error = "Для этой площадки нужна сборка ${recommendedTarget.label} (с yt-dlp + FFmpeg). Можно скачать прямо здесь."
+                        error = getString(R.string.share_need_ytdlp_fmt, recommendedTarget.label)
                         return@LaunchedEffect
                     }
                     val result = withContext(Dispatchers.IO) {
@@ -200,7 +203,7 @@ class ShareActivity : ComponentActivity() {
                         val bestVideo = result.streams.firstOrNull { !it.isAudioOnly } ?: result.streams.firstOrNull()
                         if (autoBest && bestVideo != null) {
                             enqueueDirect(app, bestVideo.url, result.title, bestVideo.mimeType, bestVideo.headers, bestVideo.isHls, originalUrl = url)
-                            Toast.makeText(this@ShareActivity, "${result.platform}: скачиваю лучшее качество", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@ShareActivity, getString(R.string.toast_best_quality, result.platform), Toast.LENGTH_SHORT).show()
                             finish()
                             return@LaunchedEffect
                         }
@@ -208,7 +211,7 @@ class ShareActivity : ComponentActivity() {
                             result.slideshowImageUrls.forEachIndexed { idx, imgUrl ->
                                 enqueueDirect(app, imgUrl, "${result.title}_$idx.jpg", "image/jpeg", emptyMap(), false, originalUrl = url)
                             }
-                            Toast.makeText(this@ShareActivity, "Скачиваю фото (${result.slideshowImageUrls.size})", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@ShareActivity, getString(R.string.toast_downloading_photos, result.slideshowImageUrls.size), Toast.LENGTH_SHORT).show()
                             finish()
                             return@LaunchedEffect
                         }
@@ -216,12 +219,12 @@ class ShareActivity : ComponentActivity() {
                         media = result
                     } else if (YtDlpEngine.isAvailable) {
                         enqueueDirect(app, url, null, "video/mp4", emptyMap(), false, originalUrl = url, useYtDlp = true)
-                        Toast.makeText(this@ShareActivity, "Передано в yt-dlp", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@ShareActivity, getString(R.string.toast_sent_ytdlp), Toast.LENGTH_SHORT).show()
                         finish()
                         return@LaunchedEffect
                     } else {
                         loading = false
-                        error = "Сайт не отдал поток напрямую (видео может быть приватным или нужен yt-dlp — сборка ${recommendedTarget.label})."
+                        error = getString(R.string.share_direct_failed_fmt, recommendedTarget.label)
                     }
                 }
 
@@ -246,7 +249,7 @@ class ShareActivity : ComponentActivity() {
                                 loading -> {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         CircularProgressIndicator(color = FetchPalette.AccentCyan)
-                                        Text("Достаём видео...", color = FetchPalette.TextPrimary, fontSize = 15.sp)
+                                        Text(stringResource(R.string.share_extracting), color = FetchPalette.TextPrimary, fontSize = 15.sp)
                                     }
                                 }
                                 media != null -> {
@@ -255,7 +258,7 @@ class ShareActivity : ComponentActivity() {
                                     m.streams.forEach { opt ->
                                         StreamRow(opt) {
                                             enqueueDirect(app, opt.url, m.title, opt.mimeType, opt.headers, opt.isHls, originalUrl = url)
-                                            Toast.makeText(this@ShareActivity, "Скачивание началось", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(this@ShareActivity, getString(R.string.toast_download_started), Toast.LENGTH_SHORT).show()
                                             finish()
                                         }
                                     }
@@ -265,19 +268,19 @@ class ShareActivity : ComponentActivity() {
                                                 m.slideshowImageUrls.forEachIndexed { idx, imgUrl ->
                                                     enqueueDirect(app, imgUrl, "${m.title}_$idx.jpg", "image/jpeg", emptyMap(), false, originalUrl = url)
                                                 }
-                                                Toast.makeText(this@ShareActivity, "Слайдшоу (${m.slideshowImageUrls.size} фото) добавлено", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(this@ShareActivity, getString(R.string.toast_slideshow_added, m.slideshowImageUrls.size), Toast.LENGTH_SHORT).show()
                                                 finish()
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Text("Скачать фото (${m.slideshowImageUrls.size})")
+                                            Text(stringResource(R.string.btn_download_photos, m.slideshowImageUrls.size))
                                         }
                                     }
                                 }
                                 else -> {
-                                    Text("Не удалось достать видео", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                                    Text(error ?: "Ошибка", color = FetchPalette.TextSecondary, fontSize = 13.sp)
+                                    Text(stringResource(R.string.share_extract_failed), color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                    Text(error ?: stringResource(R.string.share_error_default), color = FetchPalette.TextSecondary, fontSize = 13.sp)
                                     if (downloadingUpgrade) {
                                         if (upgradeProgress >= 0f) {
                                             LinearProgressIndicator(
@@ -307,21 +310,21 @@ class ShareActivity : ComponentActivity() {
                                                             if (hint != null) upgradeStatus = hint
                                                         }
                                                         .onFailure { e ->
-                                                            upgradeStatus = e.message ?: "Не удалось открыть установщик"
+                                                            upgradeStatus = e.message ?: getString(R.string.upgrade_install_err)
                                                         }
                                                     return@Button
                                                 }
                                                 downloadingUpgrade = true
                                                 upgradeProgress = -1f
-                                                upgradeStatus = "Ищем ${recommendedTarget.label} в GitHub Releases..."
+                                                upgradeStatus = getString(R.string.upgrade_searching_fmt, recommendedTarget.label)
                                                 uiScope.launch {
                                                     val assetRes = VariantUpdater.fetchLatestVariantAsset(recommendedTarget)
                                                     val asset = assetRes.getOrElse { err ->
                                                         downloadingUpgrade = false
-                                                        upgradeStatus = err.message ?: "Не удалось получить релиз"
+                                                        upgradeStatus = err.message ?: getString(R.string.upgrade_release_err)
                                                         return@launch
                                                     }
-                                                    upgradeStatus = "Скачиваем ${asset.variant.label} (${asset.tag})..."
+                                                    upgradeStatus = getString(R.string.upgrade_downloading_fmt, asset.variant.label, asset.tag)
                                                     val dlRes = VariantUpdater.downloadAndVerify(this@ShareActivity, asset) { done, total ->
                                                         uiScope.launch(Dispatchers.Main) {
                                                             if (total > 0L) {
@@ -336,16 +339,16 @@ class ShareActivity : ComponentActivity() {
                                                     dlRes.onSuccess { apk ->
                                                         downloadedApk = apk
                                                         upgradeProgress = 1f
-                                                        upgradeStatus = "SHA-256 ок. Открываем установщик..."
+                                                        upgradeStatus = getString(R.string.upgrade_sha_ok)
                                                         VariantUpdater.launchInstall(this@ShareActivity, apk)
                                                             .onSuccess { hint ->
                                                                 if (hint != null) upgradeStatus = hint
                                                             }
                                                             .onFailure { e ->
-                                                                upgradeStatus = e.message ?: "Ошибка запуска установщика"
+                                                                upgradeStatus = e.message ?: getString(R.string.upgrade_install_err)
                                                             }
                                                     }.onFailure { err ->
-                                                        upgradeStatus = err.message ?: "Ошибка загрузки"
+                                                        upgradeStatus = err.message ?: getString(R.string.upgrade_dl_err)
                                                     }
                                                 }
                                             },
@@ -353,21 +356,21 @@ class ShareActivity : ComponentActivity() {
                                         ) {
                                             Text(
                                                 when {
-                                                    downloadedApk != null -> "Установить ${downloadedApk!!.name.substringBeforeLast('.')}"
-                                                    downloadingUpgrade -> "Скачиваем..."
-                                                    else -> "Докачать yt-dlp (${recommendedTarget.label}, ${recommendedTarget.approxSize})"
+                                                    downloadedApk != null -> stringResource(R.string.upgrade_btn_install_fmt, downloadedApk!!.name.substringBeforeLast('.'))
+                                                    downloadingUpgrade -> stringResource(R.string.upgrade_btn_downloading)
+                                                    else -> stringResource(R.string.upgrade_btn_download_fmt, recommendedTarget.label, recommendedTarget.approxSize)
                                                 },
                                             )
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(onClick = { finish() }) { Text("Закрыть", color = FetchPalette.TextSecondary) }
+                                        TextButton(onClick = { finish() }) { Text(stringResource(R.string.btn_close), color = FetchPalette.TextSecondary) }
                                         TextButton(onClick = {
                                             val clip = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                             clip.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
-                                            Toast.makeText(this@ShareActivity, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(this@ShareActivity, getString(R.string.toast_link_copied), Toast.LENGTH_SHORT).show()
                                             finish()
-                                        }) { Text("Копировать ссылку", color = FetchPalette.AccentCyan) }
+                                        }) { Text(stringResource(R.string.btn_copy_link), color = FetchPalette.AccentCyan) }
                                     }
                                 }
                             }
@@ -418,7 +421,7 @@ class ShareActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 DownloadService.start(app, DownloadService.ACTION_PROCESS_QUEUE)
                 if (toastOnDone != null) {
-                    val msg = if (existing != null) "Уже в очереди: ${existing.fileName}" else toastOnDone
+                    val msg = if (existing != null) getString(R.string.toast_already_queued, existing.fileName) else toastOnDone
                     Toast.makeText(this@ShareActivity, msg, Toast.LENGTH_SHORT).show()
                 }
                 if (finishAfter) {
@@ -468,7 +471,7 @@ private fun StreamRow(opt: MediaStreamOption, onClick: () -> Unit) {
     ) {
         Text(opt.label, color = FetchPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Text(
-            if (opt.sizeBytes > 0L) DownloadService.formatBytes(opt.sizeBytes) else "Скачать",
+            if (opt.sizeBytes > 0L) DownloadService.formatBytes(opt.sizeBytes) else stringResource(R.string.btn_download),
             color = FetchPalette.AccentCyan,
             fontSize = 13.sp,
         )

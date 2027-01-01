@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.neuromaniac.phantomfetch.BuildConfig
+import com.neuromaniac.phantomfetch.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -32,12 +33,12 @@ object VariantUpdater {
         val id: String,
         val label: String,
         val approxSize: String,
-        val summary: String,
+        val summaryResId: Int,
     ) {
-        LITE("lite", "lite", "~13 МБ", "Лёгкий • HTTP/HLS + прямые экстракторы"),
-        ARIA2("aria2", "aria2", "~22 МБ", "aria2-next • торренты, magnet, SFTP, eD2k"),
-        FULL("full", "full", "~68 МБ", "yt-dlp + FFmpeg • 1000+ видеосайтов"),
-        MAX("max", "max", "~77 МБ", "aria2-next + yt-dlp + FFmpeg • всё сразу"),
+        LITE("lite", "lite", "~13 MB", R.string.summary_lite),
+        ARIA2("aria2", "aria2", "~22 MB", R.string.summary_aria2),
+        FULL("full", "full", "~68 MB", R.string.summary_full),
+        MAX("max", "max", "~77 MB", R.string.summary_max),
     }
 
     data class ReleaseAsset(
@@ -79,12 +80,12 @@ object VariantUpdater {
                 .header("User-Agent", "PhantomFetch/${BuildConfig.VERSION_NAME}")
                 .build()
             val body = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("GitHub API вернул HTTP ${resp.code}")
+                if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
                 resp.body?.string().orEmpty()
             }
             val root = JSONObject(body)
             val tag = root.optString("tag_name").ifBlank { "latest" }
-            val assets = root.optJSONArray("assets") ?: error("В релизе $tag нет файлов")
+            val assets = root.optJSONArray("assets") ?: error("No assets in release $tag")
 
             val apkMatches = mutableMapOf<Variant, Triple<String, String, Long>>()
             val checksumUrls = mutableListOf<String>()
@@ -109,7 +110,7 @@ object VariantUpdater {
             val chosenVariant = when {
                 apkMatches.containsKey(target) -> target
                 target == Variant.MAX && apkMatches.containsKey(Variant.FULL) -> Variant.FULL
-                else -> error("В релизе $tag не найдена сборка ${target.id}")
+                else -> error("Build ${target.id} not found in release $tag")
             }
             val (apkName, downloadUrl, sizeBytes) = apkMatches.getValue(chosenVariant)
 
@@ -161,8 +162,8 @@ object VariantUpdater {
                 .build()
 
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Ошибка загрузки APK: HTTP ${resp.code}")
-                val body = resp.body ?: error("Пустой ответ сервера")
+                if (!resp.isSuccessful) error("APK download failed: HTTP ${resp.code}")
+                val body = resp.body ?: error("Empty server response")
                 val total = if (body.contentLength() > 0L) body.contentLength() else asset.sizeBytes
                 var downloaded = 0L
                 var lastReportAt = 0L
@@ -186,7 +187,7 @@ object VariantUpdater {
 
             if (tmp.length() < 1_000_000L) {
                 tmp.delete()
-                error("Скачанный файл слишком мал — попробуй ещё раз")
+                error("Downloaded file is too small — please retry")
             }
 
             val expected = asset.expectedSha256
@@ -194,7 +195,7 @@ object VariantUpdater {
                 val actual = sha256Hex(tmp)
                 if (!actual.equals(expected, ignoreCase = true)) {
                     tmp.delete()
-                    error("Не совпал SHA-256: файл повреждён или подменён")
+                    error("SHA-256 mismatch: file corrupted or tampered")
                 }
             }
 
@@ -220,7 +221,7 @@ object VariantUpdater {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(permIntent)
-            return@runCatching "Разреши установку из PhantomFetch и нажми «Установить»"
+            return@runCatching "Allow installs from PhantomFetch, then tap Install"
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {

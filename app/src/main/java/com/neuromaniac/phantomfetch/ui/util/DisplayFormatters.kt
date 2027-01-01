@@ -36,7 +36,7 @@ object DisplayFormatters {
 
     fun humanize(rawName: String, url: String = "", mime: String? = null): HumanizedName {
         val original = rawName.trim()
-        if (original.isEmpty()) return HumanizedName("Загрузка", null)
+        if (original.isEmpty()) return HumanizedName("Download", null)
 
         val lower = original.lowercase()
         val isTorrent = lower.endsWith(".torrent") ||
@@ -143,24 +143,24 @@ object DisplayFormatters {
         val mb = kb / 1024.0
         val gb = mb / 1024.0
         return when {
-            gb >= 1.0 -> "%.2f ГБ".format(Locale.US, gb).replace('.', ',')
-            mb >= 10.0 -> "%.0f МБ".format(Locale.US, mb)
-            mb >= 1.0 -> "%.1f МБ".format(Locale.US, mb).replace('.', ',')
-            kb >= 1.0 -> "%.0f КБ".format(Locale.US, kb)
-            else -> "$bytes Б"
+            gb >= 1.0 -> "%.2f GB".format(Locale.US, gb)
+            mb >= 10.0 -> "%.0f MB".format(Locale.US, mb)
+            mb >= 1.0 -> "%.1f MB".format(Locale.US, mb)
+            kb >= 1.0 -> "%.0f KB".format(Locale.US, kb)
+            else -> "$bytes B"
         }
     }
 
-    fun formatSpeed(bps: Long): String = if (bps <= 0L) "0 Б/с" else "${formatBytes(bps)}/с"
+    fun formatSpeed(bps: Long): String = if (bps <= 0L) "0 B/s" else "${formatBytes(bps)}/s"
 
     fun formatEta(downloaded: Long, total: Long, speedBps: Long): String? {
         if (total <= 0L || speedBps <= 0L || downloaded >= total) return null
         val sec = ((total - downloaded) / speedBps).coerceAtLeast(1L)
         return when {
-            sec < 60L -> "${sec}с"
-            sec < 600L -> "${sec / 60L}м ${sec % 60L}с"
-            sec < 3600L -> "${sec / 60L}м"
-            else -> "${sec / 3600L}ч ${(sec % 3600L) / 60L}м"
+            sec < 60L -> "${sec}s"
+            sec < 600L -> "${sec / 60L}m ${sec % 60L}s"
+            sec < 3600L -> "${sec / 60L}m"
+            else -> "${sec / 3600L}h ${(sec % 3600L) / 60L}m"
         }
     }
 
@@ -168,20 +168,29 @@ object DisplayFormatters {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
     fun formatFullDateTime(ms: Long): String =
-        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("ru")).format(Date(ms))
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(ms))
 
-    fun dateGroupLabel(ms: Long, nowMs: Long = System.currentTimeMillis()): String {
+    enum class DateGroup { TODAY, YESTERDAY, WEEK, EARLIER }
+
+    fun dateGroup(ms: Long, nowMs: Long = System.currentTimeMillis()): DateGroup {
         val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val itemCal = Calendar.getInstance().apply { timeInMillis = ms }
         val dayNow = nowCal.get(Calendar.DAY_OF_YEAR) + nowCal.get(Calendar.YEAR) * 1000
         val dayItem = itemCal.get(Calendar.DAY_OF_YEAR) + itemCal.get(Calendar.YEAR) * 1000
         val diff = dayNow - dayItem
         return when {
-            diff <= 0 -> "СЕГОДНЯ"
-            diff == 1 -> "ВЧЕРА"
-            diff in 2..6 -> "НА ЭТОЙ НЕДЕЛЕ"
-            else -> "РАНЕЕ"
+            diff <= 0 -> DateGroup.TODAY
+            diff == 1 -> DateGroup.YESTERDAY
+            diff in 2..6 -> DateGroup.WEEK
+            else -> DateGroup.EARLIER
         }
+    }
+
+    fun dateGroupLabel(ms: Long, nowMs: Long = System.currentTimeMillis()): String = when (dateGroup(ms, nowMs)) {
+        DateGroup.TODAY -> "TODAY"
+        DateGroup.YESTERDAY -> "YESTERDAY"
+        DateGroup.WEEK -> "THIS WEEK"
+        DateGroup.EARLIER -> "EARLIER"
     }
 
     fun clipSupported(text: String): Boolean {

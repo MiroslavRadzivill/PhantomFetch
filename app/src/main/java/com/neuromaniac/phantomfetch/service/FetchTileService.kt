@@ -6,6 +6,7 @@ import android.content.Intent
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.neuromaniac.phantomfetch.PhantomFetchApp
+import com.neuromaniac.phantomfetch.R
 import com.neuromaniac.phantomfetch.ui.MainActivity
 
 /**
@@ -41,19 +42,19 @@ class FetchTileService : TileService() {
         when {
             !cfg.interceptEnabled -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "PhantomFetch"
-                tile.subtitle = "Перехват выкл."
+                tile.label = getString(R.string.qs_tile_label)
+                tile.subtitle = getString(R.string.tile_off)
             }
             cfg.isInterceptPaused() -> {
                 val mins = ((cfg.pauseInterceptUntilMs - System.currentTimeMillis()) / 60000L).coerceAtLeast(1L)
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "PhantomFetch"
-                tile.subtitle = "Пауза ${mins}м"
+                tile.label = getString(R.string.qs_tile_label)
+                tile.subtitle = getString(R.string.tile_pause_fmt, mins)
             }
             else -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.label = "PhantomFetch"
-                tile.subtitle = "Перехват вкл."
+                tile.label = getString(R.string.qs_tile_label)
+                tile.subtitle = getString(R.string.tile_on)
             }
         }
         tile.updateTile()

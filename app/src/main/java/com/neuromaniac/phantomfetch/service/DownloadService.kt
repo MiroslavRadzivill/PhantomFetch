@@ -96,7 +96,7 @@ class DownloadService : Service() {
         when (action) {
             ACTION_PROCESS_QUEUE -> {
                 if (activeJobs.isEmpty()) {
-                    startForegroundCompat("Обработка очереди...")
+                    startForegroundCompat(getString(R.string.notif_processing))
                 }
                 scheduleQueue()
             }
@@ -159,7 +159,7 @@ class DownloadService : Service() {
                 notifManager.cancel(taskNotifId(taskId))
                 val force = action == ACTION_FORCE_START
                 if (activeJobs.isEmpty()) {
-                    startForegroundCompat("Подготовка загрузки...")
+                    startForegroundCompat(getString(R.string.notif_preparing))
                 }
                 pendingOps.incrementAndGet()
                 scope.launch {
@@ -237,7 +237,7 @@ class DownloadService : Service() {
                 if (nId != -1) notifManager.cancel(nId)
                 val promptUrl = intent?.getStringExtra(EXTRA_URL)
                 if (!promptUrl.isNullOrBlank()) {
-                    startForegroundCompat("Подготовка загрузки...")
+                    startForegroundCompat(getString(R.string.notif_preparing))
                     scope.launch { enqueueFromPrompt(promptUrl) }
                 } else {
                     stopForegroundIfIdle()
@@ -274,8 +274,8 @@ class DownloadService : Service() {
                 } else {
                     val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
                         .setSmallIcon(android.R.drawable.stat_notify_error)
-                        .setContentTitle("Не удалось достать видео")
-                        .setContentText("Скачай full/max с yt-dlp в настройках")
+                        .setContentTitle(getString(R.string.notif_extract_fail_title))
+                        .setContentText(getString(R.string.notif_extract_fail_sub))
                         .setAutoCancel(true)
                         .build()
                     notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
@@ -284,8 +284,8 @@ class DownloadService : Service() {
             } else if (VideoExtractor.isYtDlpPlatformUrl(url)) {
                 val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
                     .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("Нужен yt-dlp")
-                    .setContentText("Открой Настройки → Движок и yt-dlp")
+                    .setContentTitle(getString(R.string.notif_need_ytdlp_title))
+                    .setContentText(getString(R.string.notif_need_ytdlp_sub))
                     .setAutoCancel(true)
                     .build()
                 notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
@@ -338,7 +338,7 @@ class DownloadService : Service() {
                     if (fgOwnerTaskId == null) {
                         fgOwnerTaskId = task.id
                     }
-                    startForegroundCompat("Загрузка (${activeJobs.size + 1}): ${task.fileName}")
+                    startForegroundCompat(getString(R.string.notif_downloading_fmt, activeJobs.size + 1, task.fileName))
                     val flag = AtomicBoolean(false)
                     cancelFlags[task.id] = flag
                     val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -527,7 +527,7 @@ class DownloadService : Service() {
             File(task.partPath).parentFile?.deleteRecursively()
             app.db.downloadDao().upsert(
                 current.copy(
-                    fileName = if (completedFiles.size > 1) "$sanitizedName (${completedFiles.size} файлов)" else sanitizedName,
+                    fileName = if (completedFiles.size > 1) getString(R.string.notif_files_count_fmt, sanitizedName, completedFiles.size) else sanitizedName,
                     publishedUri = publishedUri?.toString(),
                     totalBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.totalBytes,
                     downloadedBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.downloadedBytes,
@@ -558,7 +558,7 @@ class DownloadService : Service() {
                 latest.copy(
                     status = DownloadStatus.FAILED,
                     speedBps = 0L,
-                    errorMessage = t.message ?: "Ошибка загрузки",
+                    errorMessage = t.message ?: getString(R.string.task_download_error),
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
@@ -592,7 +592,7 @@ class DownloadService : Service() {
         if (now - prev < 250L) return
         lastNotifMs[id] = now
 
-        val cleanName = if (name.contains(" (") && (name.contains("п") || name.contains("сиды") || name.contains("Проверка"))) {
+        val cleanName = if (name.contains(" (") && (name.contains("п") || name.contains("сиды") || name.contains("seeds") || name.contains("Проверка") || name.contains("Checking"))) {
             DisplayFormatters.humanize(name.substringBeforeLast(" (")).title + " (${name.substringAfterLast(" (")}"
         } else {
             DisplayFormatters.humanize(name).title
@@ -601,7 +601,7 @@ class DownloadService : Service() {
         val speedText = if (speedBps > 0L) " • ${DisplayFormatters.formatSpeed(speedBps)}" else ""
         val eta = DisplayFormatters.formatEta(downloaded, total, speedBps)?.let { " • ~$it" }.orEmpty()
         val sizeText = if (total > 0L) {
-            "${DisplayFormatters.formatBytes(downloaded)} из ${DisplayFormatters.formatBytes(total)}$speedText$eta"
+            getString(R.string.notif_progress_of_fmt, DisplayFormatters.formatBytes(downloaded), DisplayFormatters.formatBytes(total), speedText, eta)
         } else {
             "${DisplayFormatters.formatBytes(downloaded)}$speedText"
         }
@@ -619,8 +619,8 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(100, if (percent >= 0) percent else 0, percent < 0)
-            .addAction(0, "Пауза", pausePi)
-            .addAction(0, "Отмена", cancelPi)
+            .addAction(0, getString(R.string.btn_pause), pausePi)
+            .addAction(0, getString(R.string.btn_cancel), cancelPi)
             .build()
         notifManager.notify(resolveProgressNotifId(id), notif)
     }
@@ -645,8 +645,8 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(100, pct, percent <= 0f)
-            .addAction(0, "Пауза", pausePi)
-            .addAction(0, "Отмена", cancelPi)
+            .addAction(0, getString(R.string.btn_pause), pausePi)
+            .addAction(0, getString(R.string.btn_cancel), cancelPi)
             .build()
         notifManager.notify(resolveProgressNotifId(id), notif)
     }
@@ -660,11 +660,11 @@ class DownloadService : Service() {
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notif_fetch)
             .setColor(0xFFFBBF24.toInt())
-            .setContentTitle("Ожидает сеть: $cleanName")
-            .setContentText("Продолжится автоматически")
+            .setContentTitle(getString(R.string.notif_wait_net_fmt, cleanName))
+            .setContentText(getString(R.string.notif_wait_net_sub))
             .setContentIntent(openAppIntent())
             .setSilent(true)
-            .addAction(0, "Скачать сейчас", forcePi)
+            .addAction(0, getString(R.string.notif_download_now), forcePi)
             .build()
         notifManager.notify(taskNotifId(task.id), notif)
     }
@@ -674,21 +674,21 @@ class DownloadService : Service() {
         val cancelPi = actionPendingIntent(task.id, ACTION_CANCEL_TASK, 2, deleteFiles = true)
         val cleanName = DisplayFormatters.humanize(task.fileName, task.url, task.mimeType).title
         val progressText = if (task.totalBytes > 0L) {
-            "${DisplayFormatters.formatBytes(task.downloadedBytes)} из ${DisplayFormatters.formatBytes(task.totalBytes)}"
+            getString(R.string.notif_progress_of_fmt, DisplayFormatters.formatBytes(task.downloadedBytes), DisplayFormatters.formatBytes(task.totalBytes), "", "")
         } else {
             DisplayFormatters.formatBytes(task.downloadedBytes)
         }
         val notif = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notif_fetch)
             .setColor(0xFF94A3B8.toInt())
-            .setContentTitle("На паузе: $cleanName")
+            .setContentTitle(getString(R.string.notif_paused_fmt, cleanName))
             .setContentText(progressText)
             .setContentIntent(openAppIntent())
             .setOngoing(false)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .addAction(0, "Продолжить", resumePi)
-            .addAction(0, "Отмена", cancelPi)
+            .addAction(0, getString(R.string.btn_resume), resumePi)
+            .addAction(0, getString(R.string.btn_cancel), cancelPi)
             .build()
         notifManager.notify(targetNotifId, notif)
     }
@@ -734,7 +734,7 @@ class DownloadService : Service() {
                 putExtra(Intent.EXTRA_STREAM, publishedUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(sendIntent, "Поделиться").apply {
+            val chooser = Intent.createChooser(sendIntent, getString(R.string.btn_share)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             PendingIntent.getActivity(
@@ -749,14 +749,14 @@ class DownloadService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_notif_fetch)
             .setColor(0xFF34D399.toInt())
-            .setContentTitle("Скачано")
+            .setContentTitle(getString(R.string.notif_done))
             .setContentText(cleanName)
             .setContentIntent(openPi)
             .setAutoCancel(true)
         if (publishedUri != null) {
-            builder.addAction(0, if (resolvedMime == "application/vnd.android.package-archive") "Установить" else "Открыть", openPi)
+            builder.addAction(0, getString(if (resolvedMime == "application/vnd.android.package-archive") R.string.btn_install else R.string.btn_open), openPi)
             if (sharePi != null) {
-                builder.addAction(0, "Поделиться", sharePi)
+                builder.addAction(0, getString(R.string.btn_share), sharePi)
             }
         }
         notifManager.notify(taskNotifId(id), builder.build())
@@ -823,8 +823,8 @@ class DownloadService : Service() {
     }
 
     private fun createChannels() {
-        val progress = NotificationChannel(CHANNEL_PROGRESS, "Активные загрузки", NotificationManager.IMPORTANCE_LOW)
-        val done = NotificationChannel(CHANNEL_DONE, "Завершённые загрузки", NotificationManager.IMPORTANCE_DEFAULT)
+        val progress = NotificationChannel(CHANNEL_PROGRESS, getString(R.string.notif_ch_active), NotificationManager.IMPORTANCE_LOW)
+        val done = NotificationChannel(CHANNEL_DONE, getString(R.string.notif_ch_done), NotificationManager.IMPORTANCE_DEFAULT)
         notifManager.createNotificationChannel(progress)
         notifManager.createNotificationChannel(done)
     }
@@ -896,10 +896,10 @@ class DownloadService : Service() {
             val mb = kb / 1024.0
             val gb = mb / 1024.0
             return when {
-                gb >= 1.0 -> "%.2f ГБ".format(gb)
-                mb >= 1.0 -> "%.1f МБ".format(mb)
-                kb >= 1.0 -> "%.0f КБ".format(kb)
-                else -> "$bytes Б"
+                gb >= 1.0 -> "%.2f GB".format(gb)
+                mb >= 1.0 -> "%.1f MB".format(mb)
+                kb >= 1.0 -> "%.0f KB".format(kb)
+                else -> "$bytes B"
             }
         }
     }

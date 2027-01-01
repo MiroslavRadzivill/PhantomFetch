@@ -1,5 +1,8 @@
 package com.neuromaniac.phantomfetch.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.neuromaniac.phantomfetch.R
+
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -113,12 +116,12 @@ fun SettingsScreen(
     val diagHealthy = xposedStatus.connected && xposedStatus.downloadProviderInScope
     val diagSummary = when {
         diagHealthy && Aria2Engine.isAvailable -> {
-            if (aria2Version != null) "Всё работает • aria2 $aria2Version" else "Всё работает • aria2 спит"
+            if (aria2Version != null) stringResource(R.string.diag_ok_aria2_fmt, aria2Version) else stringResource(R.string.diag_ok_aria2_sleep)
         }
-        diagHealthy -> "Всё работает • ${currentVariant.label}"
-        !xposedStatus.connected -> "LSPosed не подключён"
-        !xposedStatus.downloadProviderInScope -> "Нужен скоуп Загрузок"
-        else -> "Требуется проверка"
+        diagHealthy -> stringResource(R.string.diag_ok_variant_fmt, currentVariant.label)
+        !xposedStatus.connected -> stringResource(R.string.diag_lsp_disconnected)
+        !xposedStatus.downloadProviderInScope -> stringResource(R.string.diag_need_dm_scope)
+        else -> stringResource(R.string.diag_check_needed)
     }
 
     LazyColumn(
@@ -129,11 +132,11 @@ fun SettingsScreen(
         // 1. Intercept
         item(key = "sec_intercept") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("ПЕРЕХВАТ")
+                SectionHeader(stringResource(R.string.settings_sec_intercept))
                 GroupedListContainer {
                     SwitchRow(
-                        title = "Перехватывать DownloadManager",
-                        subtitle = "Браузеры и любые приложения с системным загрузчиком",
+                        title = stringResource(R.string.settings_intercept_dm),
+                        subtitle = stringResource(R.string.settings_intercept_dm_sub),
                         checked = cfg.interceptEnabled,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -143,8 +146,8 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
-                        title = "Перехватывать Chrome",
-                        subtitle = "Спрашивать перед передачей в PhantomFetch",
+                        title = stringResource(R.string.settings_intercept_chrome),
+                        subtitle = stringResource(R.string.settings_intercept_chrome_sub),
                         checked = cfg.chromeInterceptEnabled,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -153,8 +156,8 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
-                        title = "Добавлять загрузки Chrome в историю",
-                        subtitle = "Картинки, blob-видео, POST и файлы после 401/403",
+                        title = stringResource(R.string.settings_chrome_adopt),
+                        subtitle = stringResource(R.string.settings_chrome_adopt_sub),
                         checked = cfg.chromeAdoptEnabled,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -163,8 +166,8 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
-                        title = "Пауза перехвата на 10 минут",
-                        subtitle = if (isPaused10m) "Сейчас приостановлен" else "Временно отдавать файлы системе",
+                        title = stringResource(R.string.settings_pause_10m),
+                        subtitle = stringResource(if (isPaused10m) R.string.settings_pause_active else R.string.settings_pause_sub),
                         checked = isPaused10m,
                         onCheckedChange = { pause ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -174,8 +177,8 @@ fun SettingsScreen(
                     )
                     GroupHairline()
                     SwitchRow(
-                        title = "Вопрос при копировании ссылки",
-                        subtitle = "Тихое уведомление «Скачать?» на 10 сек",
+                        title = stringResource(R.string.settings_clipboard),
+                        subtitle = stringResource(R.string.settings_clipboard_sub),
                         checked = cfg.clipboardPromptEnabled,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -189,18 +192,18 @@ fun SettingsScreen(
         // 2. Downloads & Network
         item(key = "sec_network") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("ЗАГРУЗКИ И СЕТЬ")
+                SectionHeader(stringResource(R.string.settings_sec_network))
                 GroupedListContainer {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Разрешённая сеть", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                        Text(stringResource(R.string.settings_net_policy), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         SegmentedToggle(
                             options = listOf(
-                                NetworkPolicy.ANY to "Любая",
+                                NetworkPolicy.ANY to stringResource(R.string.settings_net_any),
                                 NetworkPolicy.WIFI_ONLY to "Wi-Fi",
-                                NetworkPolicy.UNMETERED to "Безлимит",
+                                NetworkPolicy.UNMETERED to stringResource(R.string.settings_net_unmetered),
                             ),
                             selected = cfg.networkPolicy,
                             onSelect = { policy ->
@@ -211,15 +214,15 @@ fun SettingsScreen(
                     }
                     GroupHairline()
                     SwitchRow(
-                        title = "Автодокачка при появлении сети",
-                        subtitle = "Продолжать после обрыва Wi-Fi / LTE",
+                        title = stringResource(R.string.settings_auto_resume),
+                        subtitle = stringResource(R.string.settings_auto_resume_sub),
                         checked = cfg.autoResumeOnNetwork,
                         onCheckedChange = { app.prefs.update { s -> s.copy(autoResumeOnNetwork = it) } },
                     )
                     GroupHairline()
                     SwitchRow(
-                        title = "Только на зарядке",
-                        subtitle = "Ждать подключения кабеля",
+                        title = stringResource(R.string.settings_charging_only),
+                        subtitle = stringResource(R.string.settings_charging_only_sub),
                         checked = cfg.onlyWhileCharging,
                         onCheckedChange = {
                             app.prefs.update { s -> s.copy(onlyWhileCharging = it) }
@@ -229,7 +232,7 @@ fun SettingsScreen(
                     GroupHairline()
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Файлов одновременно", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                            Text(stringResource(R.string.settings_parallel_files), style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
                             Text("${cfg.maxParallelFiles}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.accent)
                         }
                         Slider(
@@ -251,7 +254,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Потоков / соединений на файл", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                            Text(stringResource(R.string.settings_threads_per_file), style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
                             Text("${cfg.maxThreadsPerFile}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.accent)
                         }
                         Slider(
@@ -279,13 +282,13 @@ fun SettingsScreen(
         // 3. Appearance
         item(key = "sec_appearance") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("ВНЕШНИЙ ВИД")
+                SectionHeader(stringResource(R.string.settings_sec_appearance))
                 GroupedListContainer {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("Тема", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                        Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ThemePreviewTile(
                                 label = "Obsidian",
@@ -308,7 +311,7 @@ fun SettingsScreen(
                                 app.prefs.update { it.copy(themeMode = ThemeMode.OLED) }
                             }
                             ThemePreviewTile(
-                                label = "Светлая",
+                                label = stringResource(R.string.settings_theme_light),
                                 bg = Color(0xFFF4F5F7),
                                 card = Color(0xFFFFFFFF),
                                 selected = cfg.themeMode == ThemeMode.LIGHT,
@@ -319,34 +322,34 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("Акцент", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                        Text(stringResource(R.string.settings_accent), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AccentSwatch(Color(0xFF38BDF8), "Лёд", cfg.accentStyle == AccentStyle.ICE) {
+                            AccentSwatch(Color(0xFF38BDF8), stringResource(R.string.settings_accent_ice), cfg.accentStyle == AccentStyle.ICE) {
                                 app.prefs.update { it.copy(accentStyle = AccentStyle.ICE) }
                             }
-                            AccentSwatch(Color(0xFF818CF8), "Индиго", cfg.accentStyle == AccentStyle.INDIGO) {
+                            AccentSwatch(Color(0xFF818CF8), stringResource(R.string.settings_accent_indigo), cfg.accentStyle == AccentStyle.INDIGO) {
                                 app.prefs.update { it.copy(accentStyle = AccentStyle.INDIGO) }
                             }
-                            AccentSwatch(Color(0xFF34D399), "Изумруд", cfg.accentStyle == AccentStyle.EMERALD) {
+                            AccentSwatch(Color(0xFF34D399), stringResource(R.string.settings_accent_emerald), cfg.accentStyle == AccentStyle.EMERALD) {
                                 app.prefs.update { it.copy(accentStyle = AccentStyle.EMERALD) }
                             }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                AccentSwatch(MaterialTheme.colorScheme.primary, "Система", cfg.accentStyle == AccentStyle.DYNAMIC) {
+                                AccentSwatch(MaterialTheme.colorScheme.primary, stringResource(R.string.settings_accent_system), cfg.accentStyle == AccentStyle.DYNAMIC) {
                                     app.prefs.update { it.copy(accentStyle = AccentStyle.DYNAMIC) }
                                 }
                             }
                         }
 
-                        Text("Эффект стекла (панель вкладок)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                        Text(stringResource(R.string.settings_glass), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         SegmentedToggle(
                             options = listOf(
-                                GlassLevel.FULL to "Полный",
-                                GlassLevel.LIGHT to "Лёгкий",
-                                GlassLevel.OFF to "Выкл",
+                                GlassLevel.FULL to stringResource(R.string.settings_glass_full),
+                                GlassLevel.LIGHT to stringResource(R.string.settings_glass_light),
+                                GlassLevel.OFF to stringResource(R.string.settings_glass_off),
                             ),
                             selected = cfg.glassLevel,
                             onSelect = { lvl -> app.prefs.update { it.copy(glassLevel = lvl) } },
@@ -359,7 +362,7 @@ fun SettingsScreen(
         // 4. Engine & optional yt-dlp
         item(key = "sec_engine") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("ДВИЖОК И YT-DLP")
+                SectionHeader(stringResource(R.string.settings_sec_engine))
                 GroupedListContainer {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -371,7 +374,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Текущая сборка",
+                                stringResource(R.string.settings_cur_build),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = c.textPrimary,
@@ -379,7 +382,7 @@ fun SettingsScreen(
                             TinyBadge(label = currentVariant.label, color = c.accent)
                         }
                         Text(
-                            currentVariant.summary,
+                            stringResource(currentVariant.summaryResId),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -412,19 +415,19 @@ fun SettingsScreen(
                                     if (readyApk != null && readyApk.exists()) {
                                         VariantUpdater.launchInstall(context, readyApk)
                                             .onSuccess { hint -> if (hint != null) upgradeStatus = hint }
-                                            .onFailure { e -> upgradeStatus = e.message ?: "Ошибка запуска установщика" }
+                                            .onFailure { e -> upgradeStatus = e.message ?: context.getString(R.string.upgrade_install_err) }
                                         return@Button
                                     }
                                     downloadingUpgrade = true
                                     upgradeProgress = -1f
-                                    upgradeStatus = "Ищем ${recommendedTarget.label} в GitHub Releases..."
+                                    upgradeStatus = context.getString(R.string.upgrade_searching_fmt, recommendedTarget.label)
                                     scope.launch {
                                         val asset = VariantUpdater.fetchLatestVariantAsset(recommendedTarget).getOrElse { err ->
                                             downloadingUpgrade = false
-                                            upgradeStatus = err.message ?: "Не удалось получить релиз"
+                                            upgradeStatus = err.message ?: context.getString(R.string.upgrade_release_err)
                                             return@launch
                                         }
-                                        upgradeStatus = "Скачиваем ${asset.variant.label} (${asset.tag})..."
+                                        upgradeStatus = context.getString(R.string.upgrade_downloading_fmt, asset.variant.label, asset.tag)
                                         val dlRes = VariantUpdater.downloadAndVerify(context, asset) { done, total ->
                                             scope.launch(Dispatchers.Main) {
                                                 if (total > 0L) {
@@ -439,32 +442,32 @@ fun SettingsScreen(
                                         dlRes.onSuccess { apk ->
                                             downloadedApk = apk
                                             upgradeProgress = 1f
-                                            upgradeStatus = "SHA-256 проверен. Открываем установщик..."
+                                            upgradeStatus = context.getString(R.string.upgrade_sha_ok)
                                             VariantUpdater.launchInstall(context, apk)
                                                 .onSuccess { hint -> if (hint != null) upgradeStatus = hint }
-                                                .onFailure { e -> upgradeStatus = e.message ?: "Ошибка запуска установщика" }
+                                                .onFailure { e -> upgradeStatus = e.message ?: context.getString(R.string.upgrade_install_err) }
                                         }.onFailure { err ->
-                                            upgradeStatus = err.message ?: "Ошибка загрузки"
+                                            upgradeStatus = err.message ?: context.getString(R.string.upgrade_dl_err)
                                         }
                                     }
                                 },
                             ) {
                                 Text(
                                     when {
-                                        downloadedApk != null -> "Установить ${recommendedTarget.label}"
-                                        downloadingUpgrade -> "Скачиваем..."
-                                        else -> "Скачать yt-dlp (${recommendedTarget.label}, ${recommendedTarget.approxSize})"
+                                        downloadedApk != null -> stringResource(R.string.upgrade_btn_install_fmt, recommendedTarget.label)
+                                        downloadingUpgrade -> stringResource(R.string.upgrade_btn_downloading)
+                                        else -> stringResource(R.string.upgrade_btn_download_fmt, recommendedTarget.label, recommendedTarget.approxSize)
                                     },
                                 )
                             }
                             Text(
-                                "Обновление ставится поверх текущей сборки с проверкой SHA-256 — история, настройки и хуки сохраняются.",
+                                stringResource(R.string.upgrade_note),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.textSecondary,
                             )
                         } else {
                             Text(
-                                "yt-dlp: ${ytVersion ?: "инициализация при первом запуске"}",
+                                stringResource(R.string.settings_ytdlp_ver_fmt, ytVersion ?: stringResource(R.string.settings_ytdlp_lazy)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.textSecondary,
                             )
@@ -478,26 +481,26 @@ fun SettingsScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
                                     onClick = {
                                         ytUpdating = true
-                                        ytFeedback = "Обновляем yt-dlp (Stable)..."
+                                        ytFeedback = context.getString(R.string.settings_ytdlp_updating_stable)
                                         scope.launch {
                                             val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = false) }
                                             ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
                                             ytUpdating = false
-                                            ytFeedback = res.getOrElse { it.message ?: "Ошибка обновления" }
+                                            ytFeedback = res.getOrElse { it.message ?: context.getString(R.string.settings_ytdlp_update_err) }
                                         }
                                     },
-                                ) { Text(if (ytUpdating) "Обновляем..." else "Обновить yt-dlp") }
+                                ) { Text(stringResource(if (ytUpdating) R.string.settings_ytdlp_updating else R.string.settings_ytdlp_update_btn)) }
                                 OutlinedButton(
                                     enabled = !ytUpdating,
                                     shape = RoundedCornerShape(12.dp),
                                     onClick = {
                                         ytUpdating = true
-                                        ytFeedback = "Обновляем yt-dlp (Nightly)..."
+                                        ytFeedback = context.getString(R.string.settings_ytdlp_updating_nightly)
                                         scope.launch {
                                             val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = true) }
                                             ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
                                             ytUpdating = false
-                                            ytFeedback = res.getOrElse { it.message ?: "Ошибка обновления" }
+                                            ytFeedback = res.getOrElse { it.message ?: context.getString(R.string.settings_ytdlp_update_err) }
                                         }
                                     },
                                 ) { Text("Nightly") }
@@ -507,8 +510,8 @@ fun SettingsScreen(
                     if (YtDlpEngine.isAvailable) {
                         GroupHairline()
                         SwitchRow(
-                            title = "Игнорировать ошибки SSL в yt-dlp",
-                            subtitle = "Только если сайт не проходит проверку сертификата",
+                            title = stringResource(R.string.settings_ytdlp_ignore_ssl),
+                            subtitle = stringResource(R.string.settings_ytdlp_ignore_ssl_sub),
                             checked = cfg.ytDlpIgnoreSsl,
                             onCheckedChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -523,23 +526,23 @@ fun SettingsScreen(
         // 5. System & Diagnostics (all dev logs neatly tucked inside DiagnosticsSheet!)
         item(key = "sec_system") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("СИСТЕМА")
+                SectionHeader(stringResource(R.string.settings_sec_system))
                 GroupedListContainer {
                     GroupedNavRow(
-                        title = "Диагностика и журнал хука",
+                        title = stringResource(R.string.settings_diagnostics),
                         subtitle = diagSummary,
                         dotColor = if (diagHealthy) c.success else c.warning,
                         onClick = onOpenDiagnostics,
                     )
                     GroupHairline()
                     GroupedNavRow(
-                        title = "Батарея и работа в фоне",
-                        subtitle = "Разреши «Без ограничений» для HyperOS",
+                        title = stringResource(R.string.settings_battery),
+                        subtitle = stringResource(R.string.settings_battery_sub),
                         onClick = onOpenBatterySettings,
                     )
                     GroupHairline()
                     GroupedNavRow(
-                        title = "О приложении",
+                        title = stringResource(R.string.settings_about),
                         subtitle = "PhantomFetch v${BuildConfig.VERSION_NAME}",
                         trailingText = currentVariant.label,
                         onClick = { onOpenAppSettings(app.packageName) },
