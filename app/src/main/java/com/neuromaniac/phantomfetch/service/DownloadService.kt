@@ -275,7 +275,7 @@ class DownloadService : Service() {
                     val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
                         .setSmallIcon(android.R.drawable.stat_notify_error)
                         .setContentTitle("Не удалось достать видео")
-                        .setContentText("Нужна сборка full с yt-dlp или куки")
+                        .setContentText("Скачай full/max с yt-dlp в настройках")
                         .setAutoCancel(true)
                         .build()
                     notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
@@ -284,8 +284,8 @@ class DownloadService : Service() {
             } else if (VideoExtractor.isYtDlpPlatformUrl(url)) {
                 val failNotif = NotificationCompat.Builder(this, CHANNEL_DONE)
                     .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("Нужна сборка PhantomFetch full")
-                    .setContentText("Для этой площадки требуется yt-dlp")
+                    .setContentTitle("Нужен yt-dlp")
+                    .setContentText("Открой Настройки → Движок и yt-dlp")
                     .setAutoCancel(true)
                     .build()
                 notifManager.notify((url.hashCode() and 0x7FFF) + 1000, failNotif)
@@ -367,7 +367,7 @@ class DownloadService : Service() {
             }
 
             val aria2OutDir = File(File(task.partPath).parentFile, "aria2").apply { mkdirs() }
-            val completedFiles: List<File> = if (Aria2Engine.isAvailable && Aria2Engine.supportsUrl(task.url)) {
+            val completedFiles: List<File> = if (!task.useYtDlp && Aria2Engine.isAvailable && Aria2Engine.supportsUrl(task.url)) {
                 try {
                     Aria2Engine.download(
                         context = this,

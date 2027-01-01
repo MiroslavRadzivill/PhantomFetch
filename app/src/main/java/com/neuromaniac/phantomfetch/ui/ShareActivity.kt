@@ -18,12 +18,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +44,7 @@ import com.neuromaniac.phantomfetch.engine.Aria2Engine
 import com.neuromaniac.phantomfetch.engine.ExtractedMedia
 import com.neuromaniac.phantomfetch.engine.HlsDownloader
 import com.neuromaniac.phantomfetch.engine.MediaStreamOption
+import com.neuromaniac.phantomfetch.engine.VariantUpdater
 import com.neuromaniac.phantomfetch.engine.VideoExtractor
 import com.neuromaniac.phantomfetch.engine.YtDlpEngine
 import com.neuromaniac.phantomfetch.service.DownloadService
@@ -176,11 +180,17 @@ class ShareActivity : ComponentActivity() {
                 var loading by remember { mutableStateOf(true) }
                 var media by remember { mutableStateOf<ExtractedMedia?>(null) }
                 var error by remember { mutableStateOf<String?>(null) }
+                val uiScope = rememberCoroutineScope()
+                val recommendedTarget = remember { VariantUpdater.recommendedYtDlpTarget() }
+                var downloadingUpgrade by remember { mutableStateOf(false) }
+                var upgradeProgress by remember { mutableFloatStateOf(-1f) }
+                var upgradeStatus by remember { mutableStateOf<String?>(null) }
+                var downloadedApk by remember { mutableStateOf<File?>(null) }
 
                 LaunchedEffect(url) {
                     if (needsYtDlp && !YtDlpEngine.isAvailable) {
                         loading = false
-                        error = "Для этой площадки нужна сборка PhantomFetch full (с yt-dlp)."
+                        error = "Для этой площадки нужна сборка ${recommendedTarget.label} (с yt-dlp + FFmpeg). Можно скачать прямо здесь."
                         return@LaunchedEffect
                     }
                     val result = withContext(Dispatchers.IO) {
@@ -211,7 +221,7 @@ class ShareActivity : ComponentActivity() {
                         return@LaunchedEffect
                     } else {
                         loading = false
-                        error = "Сайт не отдал поток напрямую (нужна сборка full с yt-dlp или VPN/куки)."
+                        error = "Сайт не отдал поток напрямую (видео может быть приватным или нужен yt-dlp — сборка ${recommendedTarget.label})."
                     }
                 }
 
@@ -268,17 +278,96 @@ class ShareActivity : ComponentActivity() {
                                 else -> {
                                     Text("Не удалось достать видео", color = FetchPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                     Text(error ?: "Ошибка", color = FetchPalette.TextSecondary, fontSize = 13.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (downloadingUpgrade) {
+                                        if (upgradeProgress >= 0f) {
+                                            LinearProgressIndicator(
+                                                progress = { upgradeProgress.coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                color = FetchPalette.AccentCyan,
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                color = FetchPalette.AccentCyan,
+                                            )
+                                        }
+                                    }
+                                    upgradeStatus?.let { msg ->
+                                        Text(msg, color = FetchPalette.AccentCyan, fontSize = 12.sp)
+                                    }
+                                    if (!YtDlpEngine.isAvailable) {
                                         Button(
-                                            onClick = { finish() },
+                                            enabled = !downloadingUpgrade,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                val readyApk = downloadedApk
+                                                if (readyApk != null && readyApk.exists()) {
+                                                    VariantUpdater.launchInstall(this@ShareActivity, readyApk)
+                                                        .onSuccess { hint ->
+                                                            if (hint != null) upgradeStatus = hint
+                                                        }
+                                                        .onFailure { e ->
+                                                            upgradeStatus = e.message ?: "Не удалось открыть установщик"
+                                                        }
+                                                    return@Button
+                                                }
+                                                downloadingUpgrade = true
+                                                upgradeProgress = -1f
+                                                upgradeStatus = "Ищем ${recommendedTarget.label} в GitHub Releases..."
+                                                uiScope.launch {
+                                                    val assetRes = VariantUpdater.fetchLatestVariantAsset(recommendedTarget)
+                                                    val asset = assetRes.getOrElse { err ->
+                                                        downloadingUpgrade = false
+                                                        upgradeStatus = err.message ?: "Не удалось получить релиз"
+                                                        return@launch
+                                                    }
+                                                    upgradeStatus = "Скачиваем ${asset.variant.label} (${asset.tag})..."
+                                                    val dlRes = VariantUpdater.downloadAndVerify(this@ShareActivity, asset) { done, total ->
+                                                        uiScope.launch(Dispatchers.Main) {
+                                                            if (total > 0L) {
+                                                                upgradeProgress = done.toFloat() / total.toFloat()
+                                                                upgradeStatus = "${DownloadService.formatBytes(done)} / ${DownloadService.formatBytes(total)}"
+                                                            } else {
+                                                                upgradeStatus = DownloadService.formatBytes(done)
+                                                            }
+                                                        }
+                                                    }
+                                                    downloadingUpgrade = false
+                                                    dlRes.onSuccess { apk ->
+                                                        downloadedApk = apk
+                                                        upgradeProgress = 1f
+                                                        upgradeStatus = "SHA-256 ок. Открываем установщик..."
+                                                        VariantUpdater.launchInstall(this@ShareActivity, apk)
+                                                            .onSuccess { hint ->
+                                                                if (hint != null) upgradeStatus = hint
+                                                            }
+                                                            .onFailure { e ->
+                                                                upgradeStatus = e.message ?: "Ошибка запуска установщика"
+                                                            }
+                                                    }.onFailure { err ->
+                                                        upgradeStatus = err.message ?: "Ошибка загрузки"
+                                                    }
+                                                }
+                                            },
                                             colors = ButtonDefaults.buttonColors(containerColor = FetchPalette.AccentCyan, contentColor = Color(0xFF06131C)),
-                                        ) { Text("Закрыть") }
+                                        ) {
+                                            Text(
+                                                when {
+                                                    downloadedApk != null -> "Установить ${downloadedApk!!.name.substringBeforeLast('.')}"
+                                                    downloadingUpgrade -> "Скачиваем..."
+                                                    else -> "Докачать yt-dlp (${recommendedTarget.label}, ${recommendedTarget.approxSize})"
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { finish() }) { Text("Закрыть", color = FetchPalette.TextSecondary) }
                                         TextButton(onClick = {
                                             val clip = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                             clip.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
                                             Toast.makeText(this@ShareActivity, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
                                             finish()
-                                        }) { Text("Копировать ссылку", color = FetchPalette.TextSecondary) }
+                                        }) { Text("Копировать ссылку", color = FetchPalette.AccentCyan) }
                                     }
                                 }
                             }

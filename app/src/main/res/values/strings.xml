@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PhantomFetch</string>
-    <string name="xposed_description">System DownloadProvider intercept bridge for PhantomFetch v2 (fail-open, zero per-app scope).</string>
+    <string name="xposed_description">System DownloadProvider intercept bridge for PhantomFetch v3 (fail-open, zero per-app scope).</string>
     <string name="qs_tile_label">PhantomFetch</string>
 </resources>

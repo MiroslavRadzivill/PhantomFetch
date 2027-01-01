@@ -23,8 +23,8 @@ android {
         applicationId = "com.neuromaniac.phantomfetch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "3.2.1"
+        versionCode = 28
+        versionName = "3.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -63,6 +63,33 @@ android {
                 abiFilters += listOf("arm64-v8a")
             }
         }
+        create("max") {
+            dimension = "engine"
+            buildConfigField("boolean", "HAS_YTDLP", "true")
+            buildConfigField("boolean", "HAS_ARIA2", "true")
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("lite") {
+            java.srcDir("src/aria2Stub/java")
+            java.srcDir("src/ytdlpStub/java")
+        }
+        getByName("aria2") {
+            java.srcDir("src/aria2Shared/java")
+            java.srcDir("src/ytdlpStub/java")
+        }
+        getByName("full") {
+            java.srcDir("src/aria2Stub/java")
+            java.srcDir("src/ytdlpShared/java")
+        }
+        getByName("max") {
+            java.srcDir("src/aria2Shared/java")
+            java.srcDir("src/ytdlpShared/java")
+        }
     }
 
     providers.gradleProperty("aria2JniLibs").orNull?.let { dirPath ->
@@ -71,6 +98,7 @@ android {
             "Missing built aria2-next JNI library: $libs/arm64-v8a/libphantom_aria2.so"
         }
         sourceSets.getByName("aria2").jniLibs.srcDir(libs)
+        sourceSets.getByName("max").jniLibs.srcDir(libs)
     }
 
     buildTypes {
@@ -126,6 +154,8 @@ dependencies {
     implementation(libs.media3.common)
     "fullImplementation"(libs.youtubedl.library)
     "fullImplementation"(libs.youtubedl.ffmpeg)
+    "maxImplementation"(libs.youtubedl.library)
+    "maxImplementation"(libs.youtubedl.ffmpeg)
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
     testImplementation(libs.junit)

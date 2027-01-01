@@ -623,11 +623,41 @@ fun DiagnosticsSheet(
                         }
                     }
                 }
-            } else if (YtDlpEngine.isAvailable) {
+            }
+            if (YtDlpEngine.isAvailable) {
+                var ytVersion by remember { mutableStateOf<String?>(null) }
+                var ytUpdating by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
+                }
                 GroupedListContainer {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Движок yt-dlp", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                        Text("Доступен в этой сборке.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Движок yt-dlp", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                            TinyBadge(
+                                label = ytVersion ?: "ГОТОВ",
+                                color = c.success,
+                            )
+                        }
+                        Text(
+                            "Python + yt-dlp + FFmpeg (1000+ видеосайтов, автообновление .pyz).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+                        Button(
+                            enabled = !ytUpdating,
+                            onClick = {
+                                ytUpdating = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = false) }
+                                    ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
+                                    ytUpdating = false
+                                    feedback = res.getOrElse { it.message ?: "Ошибка обновления yt-dlp" }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                        ) { Text(if (ytUpdating) "Обновляем..." else "Обновить yt-dlp") }
                     }
                 }
             }

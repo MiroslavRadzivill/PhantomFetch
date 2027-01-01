@@ -42,7 +42,11 @@ object VideoExtractor {
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
     private val X_STATUS_ID = Regex("""(?:twitter\.com|x\.com)/[^/]+/status/(\d+)""")
-    private val RUTUBE_ID = Regex("""rutube\.ru/(?:video|play/embed)/([a-f0-9]{20,})""")
+    private val RUTUBE_TARGET = Regex(
+        """(?:^|//|\.)rutube\.ru/(?:video/private|video|shorts|play/embed)/([a-f0-9]{20,})""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RUTUBE_ACCESS_KEY = Regex("""[?&]p=([^&#]+)""")
     private val LIKEE_MP4 = Regex("""https?://[^"'\s<>]+\.mp4[^"'\s<>]*""")
     private val VK_MP4 = Regex("""\"url(\d{3,4})\"\s*:\s*\"(https:[^"]+)\"""")
     private val VK_HLS = Regex("""\"hls\"\s*:\s*\"(https:[^"]+\.m3u8[^"]*)\"""")
@@ -223,20 +227,75 @@ object VideoExtractor {
         }
     }
 
+    internal data class RutubeTarget(val id: String, val accessKey: String?)
+
+    internal fun parseRutubeTarget(url: String): RutubeTarget? {
+        val id = RUTUBE_TARGET.find(url)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
+        val accessKey = RUTUBE_ACCESS_KEY.find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        return RutubeTarget(id = id, accessKey = accessKey)
+    }
+
+    internal fun buildRutubeApiUrl(target: RutubeTarget): String = buildString {
+        append("https://rutube.ru/api/play/options/")
+        append(target.id)
+        append("/?no_404=true&referer=https://rutube.ru")
+        if (!target.accessKey.isNullOrBlank()) {
+            append("&p=")
+            append(target.accessKey)
+        }
+    }
+
     private fun extractRutube(url: String, client: OkHttpClient): ExtractedMedia? {
-        val id = RUTUBE_ID.find(url)?.groupValues?.getOrNull(1) ?: return null
-        val apiUrl = "https://rutube.ru/api/play/options/$id/?no_404=true&referer=https://rutube.ru"
-        val req = Request.Builder().url(apiUrl).header("User-Agent", MOBILE_UA).build()
-        return client.newCall(req).execute().use { resp ->
+        val browserClient = client.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        val target = parseRutubeTarget(url) ?: run {
+            val probeReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", "https://rutube.ru/")
+                .build()
+            val resolvedUrl = runCatching {
+                browserClient.newCall(probeReq).execute().use { it.request.url.toString() }
+            }.getOrNull() ?: return null
+            parseRutubeTarget(resolvedUrl) ?: return null
+        }
+
+        val apiUrl = buildRutubeApiUrl(target)
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("User-Agent", MOBILE_UA)
+            .header("Referer", "https://rutube.ru/")
+            .build()
+        return browserClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull() ?: return null
-            val title = root.optString("title").ifBlank { "rutube_$id" }
+            val title = root.optString("title").ifBlank { "rutube_${target.id}" }
             val m3u8 = root.optJSONObject("video_balancer")?.optString("m3u8")
-                ?.takeIf { it.startsWith("http") } ?: return null
+                ?.takeIf { it.startsWith("http") }
+                ?: root.optJSONObject("live_streams")
+                    ?.optJSONArray("hls")
+                    ?.optJSONObject(0)
+                    ?.optString("url")
+                    ?.takeIf { it.startsWith("http") }
+                ?: return null
+            val streamHeaders = mapOf(
+                "User-Agent" to MOBILE_UA,
+                "Referer" to "https://rutube.ru/",
+            )
             ExtractedMedia(
                 platform = "Rutube",
                 title = title,
-                streams = listOf(MediaStreamOption("HLS (выбор качества)", m3u8, "application/x-mpegURL", isHls = true)),
+                streams = listOf(
+                    MediaStreamOption(
+                        label = "HLS (выбор качества)",
+                        url = m3u8,
+                        mimeType = "application/x-mpegURL",
+                        isHls = true,
+                        headers = streamHeaders,
+                    ),
+                ),
             )
         }
     }

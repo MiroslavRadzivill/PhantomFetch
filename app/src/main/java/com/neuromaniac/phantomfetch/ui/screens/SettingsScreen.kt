@@ -21,21 +21,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -47,14 +58,23 @@ import com.neuromaniac.phantomfetch.data.AccentStyle
 import com.neuromaniac.phantomfetch.data.GlassLevel
 import com.neuromaniac.phantomfetch.data.NetworkPolicy
 import com.neuromaniac.phantomfetch.data.ThemeMode
+import com.neuromaniac.phantomfetch.engine.Aria2Engine
+import com.neuromaniac.phantomfetch.engine.VariantUpdater
+import com.neuromaniac.phantomfetch.engine.YtDlpEngine
+import com.neuromaniac.phantomfetch.service.DownloadService
 import com.neuromaniac.phantomfetch.service.FetchTileService
 import com.neuromaniac.phantomfetch.ui.components.GroupHairline
 import com.neuromaniac.phantomfetch.ui.components.GroupedListContainer
 import com.neuromaniac.phantomfetch.ui.components.GroupedNavRow
 import com.neuromaniac.phantomfetch.ui.components.SectionHeader
 import com.neuromaniac.phantomfetch.ui.components.SegmentedToggle
+import com.neuromaniac.phantomfetch.ui.components.TinyBadge
 import com.neuromaniac.phantomfetch.ui.theme.FetchTheme
 import com.neuromaniac.phantomfetch.xposed.XposedStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -72,9 +92,30 @@ fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     val isPaused10m = cfg.isInterceptPaused()
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentVariant = remember { VariantUpdater.currentVariant() }
+    val recommendedTarget = remember { VariantUpdater.recommendedYtDlpTarget() }
+    var ytVersion by remember { mutableStateOf<String?>(null) }
+    var ytUpdating by remember { mutableStateOf(false) }
+    var ytFeedback by remember { mutableStateOf<String?>(null) }
+    var downloadingUpgrade by remember { mutableStateOf(false) }
+    var upgradeProgress by remember { mutableFloatStateOf(-1f) }
+    var upgradeStatus by remember { mutableStateOf<String?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (YtDlpEngine.isAvailable) {
+            ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
+        }
+    }
+
     val diagHealthy = xposedStatus.connected && xposedStatus.downloadProviderInScope
     val diagSummary = when {
-        diagHealthy -> if (aria2Version != null) "Всё работает • aria2 $aria2Version" else "Всё работает • aria2 спит"
+        diagHealthy && Aria2Engine.isAvailable -> {
+            if (aria2Version != null) "Всё работает • aria2 $aria2Version" else "Всё работает • aria2 спит"
+        }
+        diagHealthy -> "Всё работает • ${currentVariant.label}"
         !xposedStatus.connected -> "LSPosed не подключён"
         !xposedStatus.downloadProviderInScope -> "Нужен скоуп Загрузок"
         else -> "Требуется проверка"
@@ -315,7 +356,171 @@ fun SettingsScreen(
             }
         }
 
-        // 4. System & Diagnostics (all dev logs neatly tucked inside DiagnosticsSheet!)
+        // 4. Engine & optional yt-dlp
+        item(key = "sec_engine") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader("ДВИЖОК И YT-DLP")
+                GroupedListContainer {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Текущая сборка",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = c.textPrimary,
+                            )
+                            TinyBadge(label = currentVariant.label, color = c.accent)
+                        }
+                        Text(
+                            currentVariant.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+
+                        if (!YtDlpEngine.isAvailable) {
+                            if (downloadingUpgrade) {
+                                if (upgradeProgress >= 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { upgradeProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = c.accent,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = c.accent,
+                                    )
+                                }
+                            }
+                            upgradeStatus?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = c.accent)
+                            }
+                            Button(
+                                enabled = !downloadingUpgrade,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                                onClick = {
+                                    val readyApk = downloadedApk
+                                    if (readyApk != null && readyApk.exists()) {
+                                        VariantUpdater.launchInstall(context, readyApk)
+                                            .onSuccess { hint -> if (hint != null) upgradeStatus = hint }
+                                            .onFailure { e -> upgradeStatus = e.message ?: "Ошибка запуска установщика" }
+                                        return@Button
+                                    }
+                                    downloadingUpgrade = true
+                                    upgradeProgress = -1f
+                                    upgradeStatus = "Ищем ${recommendedTarget.label} в GitHub Releases..."
+                                    scope.launch {
+                                        val asset = VariantUpdater.fetchLatestVariantAsset(recommendedTarget).getOrElse { err ->
+                                            downloadingUpgrade = false
+                                            upgradeStatus = err.message ?: "Не удалось получить релиз"
+                                            return@launch
+                                        }
+                                        upgradeStatus = "Скачиваем ${asset.variant.label} (${asset.tag})..."
+                                        val dlRes = VariantUpdater.downloadAndVerify(context, asset) { done, total ->
+                                            scope.launch(Dispatchers.Main) {
+                                                if (total > 0L) {
+                                                    upgradeProgress = done.toFloat() / total.toFloat()
+                                                    upgradeStatus = "${DownloadService.formatBytes(done)} / ${DownloadService.formatBytes(total)}"
+                                                } else {
+                                                    upgradeStatus = DownloadService.formatBytes(done)
+                                                }
+                                            }
+                                        }
+                                        downloadingUpgrade = false
+                                        dlRes.onSuccess { apk ->
+                                            downloadedApk = apk
+                                            upgradeProgress = 1f
+                                            upgradeStatus = "SHA-256 проверен. Открываем установщик..."
+                                            VariantUpdater.launchInstall(context, apk)
+                                                .onSuccess { hint -> if (hint != null) upgradeStatus = hint }
+                                                .onFailure { e -> upgradeStatus = e.message ?: "Ошибка запуска установщика" }
+                                        }.onFailure { err ->
+                                            upgradeStatus = err.message ?: "Ошибка загрузки"
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    when {
+                                        downloadedApk != null -> "Установить ${recommendedTarget.label}"
+                                        downloadingUpgrade -> "Скачиваем..."
+                                        else -> "Скачать yt-dlp (${recommendedTarget.label}, ${recommendedTarget.approxSize})"
+                                    },
+                                )
+                            }
+                            Text(
+                                "Обновление ставится поверх текущей сборки с проверкой SHA-256 — история, настройки и хуки сохраняются.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                        } else {
+                            Text(
+                                "yt-dlp: ${ytVersion ?: "инициализация при первом запуске"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                            ytFeedback?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = c.accent)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !ytUpdating,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                                    onClick = {
+                                        ytUpdating = true
+                                        ytFeedback = "Обновляем yt-dlp (Stable)..."
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = false) }
+                                            ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
+                                            ytUpdating = false
+                                            ytFeedback = res.getOrElse { it.message ?: "Ошибка обновления" }
+                                        }
+                                    },
+                                ) { Text(if (ytUpdating) "Обновляем..." else "Обновить yt-dlp") }
+                                OutlinedButton(
+                                    enabled = !ytUpdating,
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = {
+                                        ytUpdating = true
+                                        ytFeedback = "Обновляем yt-dlp (Nightly)..."
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) { YtDlpEngine.update(app, nightly = true) }
+                                            ytVersion = withContext(Dispatchers.IO) { YtDlpEngine.version(app) }
+                                            ytUpdating = false
+                                            ytFeedback = res.getOrElse { it.message ?: "Ошибка обновления" }
+                                        }
+                                    },
+                                ) { Text("Nightly") }
+                            }
+                        }
+                    }
+                    if (YtDlpEngine.isAvailable) {
+                        GroupHairline()
+                        SwitchRow(
+                            title = "Игнорировать ошибки SSL в yt-dlp",
+                            subtitle = "Только если сайт не проходит проверку сертификата",
+                            checked = cfg.ytDlpIgnoreSsl,
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                app.prefs.update { s -> s.copy(ytDlpIgnoreSsl = it) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. System & Diagnostics (all dev logs neatly tucked inside DiagnosticsSheet!)
         item(key = "sec_system") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("СИСТЕМА")
@@ -336,7 +541,7 @@ fun SettingsScreen(
                     GroupedNavRow(
                         title = "О приложении",
                         subtitle = "PhantomFetch v${BuildConfig.VERSION_NAME}",
-                        trailingText = if (BuildConfig.HAS_ARIA2) "aria2" else if (BuildConfig.HAS_YTDLP) "full" else "lite",
+                        trailingText = currentVariant.label,
                         onClick = { onOpenAppSettings(app.packageName) },
                     )
                 }

@@ -9,6 +9,10 @@ on:
         description: 'Optional existing aria2-jniLibs artifact ID to skip native rebuild'
         required: false
         type: string
+      release_tag:
+        description: 'Optional existing GitHub Release tag (e.g. v3.3.0) to attach APKs to'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -70,7 +74,7 @@ jobs:
           retention-days: 14
 
   build-apk:
-    name: Build PhantomFetch aria2 APK
+    name: Build PhantomFetch aria2 + max APKs
     needs: build-aria2-lib
     if: ${{ always() && (needs.build-aria2-lib.result == 'success' || needs.build-aria2-lib.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -116,12 +120,13 @@ jobs:
       - name: Run unit tests
         run: bash scripts/build.sh test
 
-      - name: Build signed aria2 APK
+      - name: Build signed aria2 and max APKs
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          TARGET_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           JNI_ABS="$(realpath aria2-jniLibs)"
@@ -129,29 +134,32 @@ jobs:
             KS_FILE="$RUNNER_TEMP/release.jks"
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
             export KEYSTORE_PATH="$KS_FILE"
-            ./gradlew assembleAria2Release -Paria2JniLibs="$JNI_ABS" --no-daemon --stacktrace
+            ./gradlew assembleAria2Release assembleMaxRelease -Paria2JniLibs="$JNI_ABS" --no-daemon --stacktrace
             rm -f "$KS_FILE"
           else
-            ./gradlew assembleAria2Release -Paria2JniLibs="$JNI_ABS" --no-daemon --stacktrace
+            ./gradlew assembleAria2Release assembleMaxRelease -Paria2JniLibs="$JNI_ABS" --no-daemon --stacktrace
           fi
           mkdir -p out
-          APK_PATH="$(ls app/build/outputs/apk/aria2/release/*.apk | head -n1)"
-          cp "$APK_PATH" "out/PhantomFetch-aria2-${GITHUB_REF_NAME}.apk"
+          ARIA2_APK="$(ls app/build/outputs/apk/aria2/release/*.apk | head -n1)"
+          MAX_APK="$(ls app/build/outputs/apk/max/release/*.apk | head -n1)"
+          cp "$ARIA2_APK" "out/PhantomFetch-aria2-${TARGET_TAG}.apk"
+          cp "$MAX_APK" "out/PhantomFetch-max-${TARGET_TAG}.apk"
           (cd out && sha256sum *.apk > PhantomFetch-aria2-SHA256SUMS)
           ls -lh out/
 
-      - name: Upload aria2 APK artifact
+      - name: Upload aria2 + max APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PhantomFetch-aria2-apk
+          name: PhantomFetch-aria2-max-apk
           path: out/*
           retention-days: 30
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          gh release upload "$GITHUB_REF_NAME" out/* --clobber \
-            || gh release create "$GITHUB_REF_NAME" out/* --generate-notes --verify-tag
+          gh release upload "$TARGET_TAG" out/* --clobber \
+            || gh release create "$TARGET_TAG" out/* --generate-notes --verify-tag

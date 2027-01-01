@@ -4,7 +4,7 @@ import android.content.Context
 import java.io.File
 
 /**
- * Stub implementation for the `lite` flavor (~13 MB APK, zero Python/ffmpeg).
+ * Stub implementation for flavors without bundled yt-dlp (`lite`, `aria2`).
  */
 object YtDlpEngine {
     const val isAvailable: Boolean = false
@@ -19,10 +19,10 @@ object YtDlpEngine {
         processId: String,
         ignoreSslErrors: Boolean = false,
         onProgress: (percent: Float, line: String) -> Unit,
-    ): Result<File> = Result.failure(UnsupportedOperationException("Установлена версия lite без yt-dlp"))
+    ): Result<File> = Result.failure(UnsupportedOperationException("В этой сборке нет yt-dlp — скачай full/max в настройках"))
 
     fun cancel(processId: String) {}
 
     fun update(context: Context, nightly: Boolean): Result<String> =
-        Result.failure(UnsupportedOperationException("Установлена версия lite без yt-dlp"))
+        Result.failure(UnsupportedOperationException("В этой сборке нет yt-dlp — скачай full/max в настройках"))
 }
