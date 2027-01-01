@@ -124,7 +124,7 @@ fun QueueScreen(
                 EmptyStateView(
                     icon = Icons.Rounded.Download,
                     title = "Очередь свободна",
-                    subtitle = "Вставь ссылку, magnet или открой .torrent.\nЗагрузки из 4PDA и DownloadManager перехватываются автоматически.",
+                    subtitle = "Вставь ссылку, magnet или открой .torrent.\nСистемные загрузки (DownloadManager) перехватываются автоматически.",
                     clipboardPreview = clipboardPreview,
                     onPasteClipboard = onPasteClipboard,
                     onAddLink = onAddLink,

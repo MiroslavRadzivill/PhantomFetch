@@ -673,7 +673,7 @@ fun DiagnosticsSheet(
                         ok = xposedStatus.downloadProviderInScope,
                         title = "DownloadManager ($DM_PROVIDER_PKG)",
                         subtitle = if (xposedStatus.downloadProviderInScope) {
-                            "Активен для 4PDA, Chrome, Grok, Claude и др."
+                            "Активен для браузеров и приложений через DownloadManager"
                         } else {
                             "Добавь в скоуп LSPosed"
                         },
@@ -741,7 +741,7 @@ fun DiagnosticsSheet(
                     }
                     if (hookEvents.isEmpty()) {
                         Text(
-                            "Событий пока нет. После скачивания из 4PDA здесь появятся записи перехвата.",
+                            "Событий пока нет. После перехвата загрузки здесь появятся записи.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )

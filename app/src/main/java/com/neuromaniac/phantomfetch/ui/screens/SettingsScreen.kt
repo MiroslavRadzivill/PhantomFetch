@@ -133,7 +133,7 @@ fun SettingsScreen(
                 GroupedListContainer {
                     SwitchRow(
                         title = "Перехватывать DownloadManager",
-                        subtitle = "4PDA, Grok, Claude и другие приложения",
+                        subtitle = "Браузеры и любые приложения с системным загрузчиком",
                         checked = cfg.interceptEnabled,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
