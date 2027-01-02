@@ -26,6 +26,10 @@ data class FetchSettings(
     val clipboardPromptEnabled: Boolean = true,
     val ytDlpIgnoreSsl: Boolean = false,
     val extraBlacklist: Set<String> = emptySet(),
+    val folderMode: DownloadFolderMode = DownloadFolderMode.DEFAULT,
+    val customSubdir: String = "",
+    val customTreeUri: String = "",
+    val customTreeLabel: String = "",
 ) {
     fun isInterceptPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
         pauseInterceptUntilMs > nowMs
@@ -61,6 +65,10 @@ class FetchPrefs(context: Context) {
             .putBoolean("clipboard_prompt_enabled", next.clipboardPromptEnabled)
             .putBoolean("ytdlp_ignore_ssl", next.ytDlpIgnoreSsl)
             .putStringSet("extra_blacklist", next.extraBlacklist)
+            .putString("folder_mode", next.folderMode.name)
+            .putString("custom_subdir", next.customSubdir)
+            .putString("custom_tree_uri", next.customTreeUri)
+            .putString("custom_tree_label", next.customTreeLabel)
             .apply()
         _state.value = next
     }
@@ -113,5 +121,13 @@ class FetchPrefs(context: Context) {
         clipboardPromptEnabled = prefs.getBoolean("clipboard_prompt_enabled", true),
         ytDlpIgnoreSsl = prefs.getBoolean("ytdlp_ignore_ssl", false),
         extraBlacklist = prefs.getStringSet("extra_blacklist", emptySet())?.toSet() ?: emptySet(),
+        folderMode = runCatching {
+            DownloadFolderMode.valueOf(
+                prefs.getString("folder_mode", DownloadFolderMode.DEFAULT.name) ?: DownloadFolderMode.DEFAULT.name,
+            )
+        }.getOrDefault(DownloadFolderMode.DEFAULT),
+        customSubdir = prefs.getString("custom_subdir", "") ?: "",
+        customTreeUri = prefs.getString("custom_tree_uri", "") ?: "",
+        customTreeLabel = prefs.getString("custom_tree_label", "") ?: "",
     )
 }

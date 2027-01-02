@@ -240,4 +240,15 @@
     <string name="summary_aria2">aria2-next • торренты, magnet, SFTP, eD2k</string>
     <string name="summary_full">yt-dlp + FFmpeg • 1000+ видеосайтов</string>
     <string name="summary_max">aria2-next + yt-dlp + FFmpeg • всё сразу</string>
+    <string name="settings_save_folder">Папка загрузок</string>
+    <string name="settings_folder_default">Стандарт</string>
+    <string name="settings_folder_downloads">Download/</string>
+    <string name="settings_folder_custom">Своя</string>
+    <string name="settings_folder_pick_btn">Выбрать папку</string>
+    <string name="settings_folder_subdir_btn">Подпапка</string>
+    <string name="settings_folder_subdir_hint">Путь внутри Download/ (напр. Books/PDF)</string>
+    <string name="settings_folder_clear_saf">Сбросить</string>
+    <string name="settings_folder_dialog_title">Своя подпапка в Download/</string>
+    <string name="settings_folder_save">Сохранить</string>
+    <string name="settings_folder_cancel">Отмена</string>
 </resources>

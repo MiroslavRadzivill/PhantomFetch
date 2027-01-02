@@ -39,6 +39,12 @@ enum class AccentStyle {
     DYNAMIC,
 }
 
+enum class DownloadFolderMode {
+    DEFAULT,
+    DOWNLOADS,
+    CUSTOM,
+}
+
 @Entity(
     tableName = "downloads",
     indices = [

@@ -240,4 +240,15 @@
     <string name="summary_aria2">aria2-next • 种子、magnet、SFTP、eD2k</string>
     <string name="summary_full">yt-dlp + FFmpeg • 1000+ 视频站点</string>
     <string name="summary_max">aria2-next + yt-dlp + FFmpeg • 全能合一</string>
+    <string name="settings_save_folder">保存文件夹</string>
+    <string name="settings_folder_default">默认</string>
+    <string name="settings_folder_downloads">Download/</string>
+    <string name="settings_folder_custom">自定义</string>
+    <string name="settings_folder_pick_btn">选择文件夹</string>
+    <string name="settings_folder_subdir_btn">子文件夹</string>
+    <string name="settings_folder_subdir_hint">Download/ 内的相对路径（如 Books/PDF）</string>
+    <string name="settings_folder_clear_saf">重置</string>
+    <string name="settings_folder_dialog_title">Download/ 内的自定义子文件夹</string>
+    <string name="settings_folder_save">保存</string>
+    <string name="settings_folder_cancel">取消</string>
 </resources>

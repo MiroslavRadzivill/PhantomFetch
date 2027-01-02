@@ -499,6 +499,7 @@ class DownloadService : Service() {
             } else {
                 FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType)
             }
+            val pubSettings = app.prefs.current()
             var publishedUri: android.net.Uri? = null
             if (completedFiles.size == 1) {
                 publishedUri = MediaPublisher.publish(
@@ -507,6 +508,7 @@ class DownloadService : Service() {
                     fileName = sanitizedName,
                     mimeType = current.mimeType,
                     subDir = current.subDir,
+                    settings = pubSettings,
                 )
             } else {
                 val baseDir = FilenameSanitizer.sanitize(current.fileName, current.url, null).substringBeforeLast('.')
@@ -518,6 +520,7 @@ class DownloadService : Service() {
                         fileName = file.name,
                         mimeType = null,
                         subDir = "Torrents/$baseDir",
+                        settings = pubSettings,
                     )
                     if (publishedUri == null) publishedUri = uri
                 }

@@ -55,13 +55,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import com.neuromaniac.phantomfetch.BuildConfig
 import com.neuromaniac.phantomfetch.PhantomFetchApp
 import com.neuromaniac.phantomfetch.data.AccentStyle
+import com.neuromaniac.phantomfetch.data.DownloadFolderMode
 import com.neuromaniac.phantomfetch.data.GlassLevel
 import com.neuromaniac.phantomfetch.data.NetworkPolicy
 import com.neuromaniac.phantomfetch.data.ThemeMode
 import com.neuromaniac.phantomfetch.engine.Aria2Engine
+import com.neuromaniac.phantomfetch.engine.MediaPublisher
 import com.neuromaniac.phantomfetch.engine.VariantUpdater
 import com.neuromaniac.phantomfetch.engine.YtDlpEngine
 import com.neuromaniac.phantomfetch.service.DownloadService
@@ -106,6 +114,26 @@ fun SettingsScreen(
     var upgradeProgress by remember { mutableFloatStateOf(-1f) }
     var upgradeStatus by remember { mutableStateOf<String?>(null) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var showSubdirDialog by remember { mutableStateOf(false) }
+    var subdirInput by remember { mutableStateOf(cfg.customSubdir) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val uriStr = uri.toString()
+            app.prefs.update {
+                it.copy(
+                    folderMode = DownloadFolderMode.CUSTOM,
+                    customTreeUri = uriStr,
+                    customTreeLabel = MediaPublisher.decodeTreeLabel(uriStr),
+                )
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (YtDlpEngine.isAvailable) {
@@ -185,6 +213,70 @@ fun SettingsScreen(
                             app.prefs.update { s -> s.copy(clipboardPromptEnabled = it) }
                         },
                     )
+                }
+            }
+        }
+
+        // 1b. Save folder
+        item(key = "sec_folder") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader(stringResource(R.string.settings_save_folder))
+                GroupedListContainer {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SegmentedToggle(
+                            options = listOf(
+                                DownloadFolderMode.DEFAULT to stringResource(R.string.settings_folder_default),
+                                DownloadFolderMode.DOWNLOADS to stringResource(R.string.settings_folder_downloads),
+                                DownloadFolderMode.CUSTOM to stringResource(R.string.settings_folder_custom),
+                            ),
+                            selected = cfg.folderMode,
+                            onSelect = { mode ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                app.prefs.update { it.copy(folderMode = mode) }
+                            },
+                        )
+                        Text(
+                            text = MediaPublisher.describeFolder(cfg, "…"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.accent,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (cfg.folderMode == DownloadFolderMode.CUSTOM) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { folderPicker.launch(null) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                                ) {
+                                    Text(stringResource(R.string.settings_folder_pick_btn), maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        subdirInput = cfg.customSubdir
+                                        showSubdirDialog = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(stringResource(R.string.settings_folder_subdir_btn), color = c.textPrimary, maxLines = 1)
+                                }
+                            }
+                            if (cfg.customTreeUri.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        app.prefs.update { it.copy(customTreeUri = "", customTreeLabel = "") }
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.settings_folder_clear_saf), color = c.textSecondary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -550,6 +642,47 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showSubdirDialog) {
+        AlertDialog(
+            onDismissRequest = { showSubdirDialog = false },
+            containerColor = c.surfaceElevated,
+            title = {
+                Text(stringResource(R.string.settings_folder_dialog_title), color = c.textPrimary)
+            },
+            text = {
+                OutlinedTextField(
+                    value = subdirInput,
+                    onValueChange = { subdirInput = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.settings_folder_subdir_hint)) },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = MediaPublisher.sanitizeCustomSubdir(subdirInput)
+                        app.prefs.update {
+                            it.copy(
+                                folderMode = DownloadFolderMode.CUSTOM,
+                                customSubdir = clean,
+                                customTreeUri = "",
+                                customTreeLabel = "",
+                            )
+                        }
+                        showSubdirDialog = false
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_folder_save), color = c.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubdirDialog = false }) {
+                    Text(stringResource(R.string.settings_folder_cancel), color = c.textSecondary)
+                }
+            },
+        )
     }
 }
 

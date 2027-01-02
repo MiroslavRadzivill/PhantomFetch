@@ -240,4 +240,15 @@
     <string name="summary_aria2">aria2-next • torrents, magnet, SFTP, eD2k</string>
     <string name="summary_full">yt-dlp + FFmpeg • 1000+ video sites</string>
     <string name="summary_max">aria2-next + yt-dlp + FFmpeg • all-in-one</string>
+    <string name="settings_save_folder">Save folder</string>
+    <string name="settings_folder_default">Default</string>
+    <string name="settings_folder_downloads">Download/</string>
+    <string name="settings_folder_custom">Custom</string>
+    <string name="settings_folder_pick_btn">Pick folder</string>
+    <string name="settings_folder_subdir_btn">Subfolder</string>
+    <string name="settings_folder_subdir_hint">Relative path inside Download/ (e.g. Books/PDF)</string>
+    <string name="settings_folder_clear_saf">Reset</string>
+    <string name="settings_folder_dialog_title">Custom subfolder in Download/</string>
+    <string name="settings_folder_save">Save</string>
+    <string name="settings_folder_cancel">Cancel</string>
 </resources>

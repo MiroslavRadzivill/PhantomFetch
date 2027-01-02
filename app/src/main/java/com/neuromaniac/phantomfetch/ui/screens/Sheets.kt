@@ -335,7 +335,10 @@ fun TaskDetailSheet(
                         GroupedListContainer {
                             DetailMetaRow(stringResource(R.string.sheet_label_file), task.fileName, copyable = true, context = context)
                             GroupHairline()
-                            DetailMetaRow(stringResource(R.string.sheet_label_folder), "Download/PhantomFetch/${task.subDir}")
+                            DetailMetaRow(
+                                stringResource(R.string.sheet_label_folder),
+                                com.neuromaniac.phantomfetch.engine.MediaPublisher.describeFolder(app.prefs.current(), task.subDir),
+                            )
                             task.sourcePackage?.takeIf { it.isNotBlank() }?.let { pkg ->
                                 GroupHairline()
                                 DetailMetaRow(stringResource(R.string.sheet_label_source), pkg)

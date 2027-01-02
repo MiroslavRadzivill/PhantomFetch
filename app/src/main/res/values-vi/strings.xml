@@ -240,4 +240,15 @@
     <string name="summary_aria2">aria2-next • torrent, magnet, SFTP, eD2k</string>
     <string name="summary_full">yt-dlp + FFmpeg • 1000+ trang video</string>
     <string name="summary_max">aria2-next + yt-dlp + FFmpeg • tất cả trong một</string>
+    <string name="settings_save_folder">Thư mục lưu</string>
+    <string name="settings_folder_default">Mặc định</string>
+    <string name="settings_folder_downloads">Download/</string>
+    <string name="settings_folder_custom">Tùy chọn</string>
+    <string name="settings_folder_pick_btn">Chọn thư mục</string>
+    <string name="settings_folder_subdir_btn">Thư mục con</string>
+    <string name="settings_folder_subdir_hint">Đường dẫn trong Download/ (vd: Books/PDF)</string>
+    <string name="settings_folder_clear_saf">Đặt lại</string>
+    <string name="settings_folder_dialog_title">Thư mục con trong Download/</string>
+    <string name="settings_folder_save">Lưu</string>
+    <string name="settings_folder_cancel">Hủy</string>
 </resources>

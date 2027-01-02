@@ -240,4 +240,15 @@
     <string name="summary_aria2">aria2-next • torrent, magnet, SFTP, eD2k</string>
     <string name="summary_full">yt-dlp + FFmpeg • 1000+ situs video</string>
     <string name="summary_max">aria2-next + yt-dlp + FFmpeg • semua jadi satu</string>
+    <string name="settings_save_folder">Folder simpan</string>
+    <string name="settings_folder_default">Bawaan</string>
+    <string name="settings_folder_downloads">Download/</string>
+    <string name="settings_folder_custom">Kustom</string>
+    <string name="settings_folder_pick_btn">Pilih folder</string>
+    <string name="settings_folder_subdir_btn">Subfolder</string>
+    <string name="settings_folder_subdir_hint">Path di dalam Download/ (mis. Books/PDF)</string>
+    <string name="settings_folder_clear_saf">Atur ulang</string>
+    <string name="settings_folder_dialog_title">Subfolder kustom di Download/</string>
+    <string name="settings_folder_save">Simpan</string>
+    <string name="settings_folder_cancel">Batal</string>
 </resources>
