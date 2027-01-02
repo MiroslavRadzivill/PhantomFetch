@@ -239,7 +239,12 @@ class FetchBridgeProvider : ContentProvider() {
                     putString("task_id", existing.id)
                 }
             }
-            val fileName = FilenameSanitizer.sanitize(title, uri, mime)
+            val fileName = FilenameSanitizer.resolveBestName(
+                preferredName = title,
+                url = uri,
+                originalUrl = origUrl,
+                mimeType = mime,
+            )
             val subDir = classifySubDir(fileName, mime)
             val id = UUID.randomUUID().toString()
             val stagingDir = File(app.getExternalFilesDir("staging"), id).apply { mkdirs() }

@@ -54,6 +54,7 @@ class AdaptiveDownloader(
         val acceptRanges: Boolean,
         val etag: String?,
         val mimeType: String?,
+        val contentDisposition: String? = null,
     )
 
     fun parseHeaders(json: String): Map<String, String> = runCatching {
@@ -102,12 +103,22 @@ class AdaptiveDownloader(
         }
 
         val initialThreads = ChunkPlanner.initialThreadCount(probe.totalBytes, probe.acceptRanges, configuredMax, domainCap)
+        val effectiveMime = probe.mimeType ?: task.mimeType
+        val effectiveFileName = com.neuromaniac.phantomfetch.data.FilenameSanitizer.resolveBestName(
+            preferredName = task.fileName,
+            url = probe.finalUrl,
+            originalUrl = task.originalUrl,
+            contentDisposition = probe.contentDisposition,
+            mimeType = effectiveMime,
+        )
         val effectiveTask = task.copy(
             url = probe.finalUrl,
+            fileName = effectiveFileName,
+            subDir = com.neuromaniac.phantomfetch.service.FetchBridgeProvider.classifySubDir(effectiveFileName, effectiveMime),
             totalBytes = probe.totalBytes,
             etag = probe.etag ?: task.etag,
             acceptRanges = probe.acceptRanges,
-            mimeType = probe.mimeType ?: task.mimeType,
+            mimeType = effectiveMime,
         )
         downloadDao.upsert(effectiveTask)
 
@@ -439,6 +450,7 @@ class AdaptiveDownloader(
                 acceptRanges = acceptRanges,
                 etag = r.header("ETag"),
                 mimeType = r.header("Content-Type")?.substringBefore(';')?.trim(),
+                contentDisposition = r.header("Content-Disposition"),
             )
         }
     }

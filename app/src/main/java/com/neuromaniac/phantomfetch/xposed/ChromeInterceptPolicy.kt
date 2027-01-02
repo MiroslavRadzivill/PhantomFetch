@@ -90,13 +90,43 @@ object ChromeInterceptPolicy {
     fun hostOf(url: String): String =
         runCatching { URI(url).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
 
-    fun displayTitle(fileName: String, url: String, mimeType: String): String {
+    fun displayTitle(
+        fileName: String,
+        url: String,
+        mimeType: String,
+        originalUrl: String = "",
+    ): String {
         val clean = fileName.trim()
-        if (clean.isNotEmpty()) return clean
+        val hasGoodPref = clean.isNotEmpty() && !com.neuromaniac.phantomfetch.data.FilenameSanitizer.looksLikeOpaqueId(clean)
+        if (hasGoodPref) return clean
+
+        val fromQuery = com.neuromaniac.phantomfetch.data.FilenameSanitizer.extractFilenameFromQuery(url)
+            ?: originalUrl.takeIf { it.isNotBlank() }?.let(com.neuromaniac.phantomfetch.data.FilenameSanitizer::extractFilenameFromQuery)
+        if (!fromQuery.isNullOrBlank()) return fromQuery
+
+        val lowerMime = mimeType.lowercase(Locale.ROOT)
+        if (originalUrl.isNotBlank()) {
+            val origSeg = runCatching {
+                URI(originalUrl).path.orEmpty().substringAfterLast('/').trim()
+            }.getOrDefault("")
+            if (origSeg.isNotEmpty() && !com.neuromaniac.phantomfetch.data.FilenameSanitizer.looksLikeOpaqueId(origSeg)) {
+                val hasExt = origSeg.contains('.') && origSeg.substringAfterLast('.').length in 1..6
+                if (hasExt) return origSeg
+                val ext = extensionForMime(lowerMime)
+                return if (ext != null) "$origSeg.$ext" else origSeg
+            }
+        }
+
+        if (clean.isNotEmpty()) {
+            val hasExt = clean.contains('.') && clean.substringAfterLast('.').length in 1..6
+            if (hasExt) return clean
+            val ext = extensionForMime(lowerMime)
+            return if (ext != null) "$clean.$ext" else clean
+        }
+
         val pathSeg = runCatching {
             URI(url).path.orEmpty().substringAfterLast('/').trim()
         }.getOrDefault("")
-        val lowerMime = mimeType.lowercase(Locale.ROOT)
         if (pathSeg.isNotEmpty()) {
             val hasExt = pathSeg.contains('.') && pathSeg.substringAfterLast('.').length in 1..6
             if (hasExt) return pathSeg

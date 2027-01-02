@@ -679,8 +679,14 @@ object ChromeHookSpike {
             activity.resources.displayMetrics,
         ).toInt()
 
-        val initialName = ChromeInterceptPolicy.displayTitle(c.fileName, c.url, c.mimeType)
-        val latestFileName = AtomicReference(initialName)
+        val initialName = ChromeInterceptPolicy.displayTitle(c.fileName, c.url, c.mimeType, c.originalUrl)
+        val latestFileName = AtomicReference(
+            if (com.neuromaniac.phantomfetch.data.FilenameSanitizer.hasMeaningfulName(c.fileName, c.url, c.originalUrl)) {
+                initialName
+            } else {
+                ""
+            },
+        )
         val decided = AtomicBoolean(false)
 
         val root = LinearLayout(activity).apply {
@@ -898,6 +904,10 @@ object ChromeHookSpike {
         if (openDialogs.isEmpty()) return
         openDialogs.values.forEach { entry ->
             if (entry.url == matchUrl || entry.originalUrl == matchUrl) {
+                val curName = entry.latestFileName.get()
+                val newIsOpaque = com.neuromaniac.phantomfetch.data.FilenameSanitizer.looksLikeOpaqueId(newName)
+                val curIsGood = curName.isNotBlank() && !com.neuromaniac.phantomfetch.data.FilenameSanitizer.looksLikeOpaqueId(curName)
+                if (newIsOpaque && curIsGood) return@forEach
                 entry.latestFileName.set(newName)
                 mutedNamesByGuid[entry.guid] = newName
                 entry.activityRef.get()?.runOnUiThread {

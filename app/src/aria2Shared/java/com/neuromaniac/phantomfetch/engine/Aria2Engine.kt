@@ -271,6 +271,7 @@ object Aria2Engine {
             .put("min-split-size", "512K")
             // Never rename torrent payloads on resume/re-add so aria2-next reuses existing pieces!
             .put("auto-file-renaming", if (isTorrent) "false" else "true")
+            .put("content-disposition-default-utf8", "true")
             .put("seed-time", "0")
 
         val localTorrent = resolveLocalTorrent(url)
@@ -286,7 +287,10 @@ object Aria2Engine {
             }
         }
 
-        if (!isTorrentOrSpecial(url) && task.fileName.isNotBlank()) {
+        if (!isTorrentOrSpecial(url) &&
+            task.fileName.isNotBlank() &&
+            !com.neuromaniac.phantomfetch.data.FilenameSanitizer.looksLikeOpaqueId(task.fileName)
+        ) {
             opts.put("out", task.fileName)
         }
         if (headers.isNotEmpty()) {

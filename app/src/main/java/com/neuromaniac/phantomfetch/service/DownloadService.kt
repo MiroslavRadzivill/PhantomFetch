@@ -494,11 +494,45 @@ class DownloadService : Service() {
 
             val current = app.db.downloadDao().getById(task.id) ?: task
             val primaryFile = completedFiles.first()
-            val sanitizedName = if (completedFiles.size == 1 && Aria2Engine.isAvailable) {
-                primaryFile.name.ifBlank { FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType) }
+            val candidateHint = if (
+                completedFiles.size == 1 &&
+                Aria2Engine.isAvailable &&
+                primaryFile.name.isNotBlank() &&
+                !FilenameSanitizer.looksLikeOpaqueId(primaryFile.name)
+            ) {
+                primaryFile.name
             } else {
-                FilenameSanitizer.sanitize(current.fileName, current.url, current.mimeType)
+                current.fileName
             }
+            val resolvedMimeInitial = current.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            var sanitizedName = FilenameSanitizer.resolveBestName(
+                preferredName = candidateHint,
+                url = current.url,
+                originalUrl = current.originalUrl,
+                mimeType = resolvedMimeInitial ?: current.mimeType,
+            )
+            var finalMime = resolvedMimeInitial ?: current.mimeType
+            if (completedFiles.size == 1) {
+                val dot = sanitizedName.lastIndexOf('.')
+                val currentExt = if (dot > 0 && dot < sanitizedName.length - 1 && (sanitizedName.length - dot - 1) in 1..6) {
+                    sanitizedName.substring(dot + 1).lowercase()
+                } else {
+                    ""
+                }
+                if (currentExt.isEmpty() || currentExt == "bin") {
+                    val sniffedExt = FilenameSanitizer.sniffExtensionFromMagic(primaryFile)
+                    if (!sniffedExt.isNullOrBlank()) {
+                        val stem = if (currentExt == "bin") sanitizedName.substring(0, dot) else sanitizedName
+                        sanitizedName = "$stem.$sniffedExt"
+                        if (finalMime.isNullOrBlank() || finalMime == "application/octet-stream") {
+                            finalMime = FilenameSanitizer.mimeForExtension(sniffedExt) ?: finalMime
+                        }
+                    }
+                } else if (finalMime.isNullOrBlank() || finalMime == "application/octet-stream") {
+                    finalMime = FilenameSanitizer.mimeForExtension(currentExt) ?: finalMime
+                }
+            }
+            val finalSubDir = FetchBridgeProvider.classifySubDir(sanitizedName, finalMime)
             val pubSettings = app.prefs.current()
             var publishedUri: android.net.Uri? = null
             if (completedFiles.size == 1) {
@@ -506,8 +540,8 @@ class DownloadService : Service() {
                     context = this,
                     sourceFile = primaryFile,
                     fileName = sanitizedName,
-                    mimeType = current.mimeType,
-                    subDir = current.subDir,
+                    mimeType = finalMime,
+                    subDir = finalSubDir,
                     settings = pubSettings,
                 )
             } else {
@@ -531,6 +565,8 @@ class DownloadService : Service() {
             app.db.downloadDao().upsert(
                 current.copy(
                     fileName = if (completedFiles.size > 1) getString(R.string.notif_files_count_fmt, sanitizedName, completedFiles.size) else sanitizedName,
+                    mimeType = finalMime,
+                    subDir = if (completedFiles.size == 1) finalSubDir else current.subDir,
                     publishedUri = publishedUri?.toString(),
                     totalBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.totalBytes,
                     downloadedBytes = if (totalFinalBytes > 0L) totalFinalBytes else current.downloadedBytes,
@@ -541,7 +577,7 @@ class DownloadService : Service() {
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
-            notifyCompleted(current.id, sanitizedName, publishedUri, current.mimeType)
+            notifyCompleted(current.id, sanitizedName, publishedUri, finalMime)
         } catch (_: CancellationException) {
             // Pause/cancel handler updates status.
         } catch (net: NetworkLostException) {
