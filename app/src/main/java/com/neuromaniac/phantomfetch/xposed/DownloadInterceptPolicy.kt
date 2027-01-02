@@ -10,7 +10,7 @@ package com.neuromaniac.phantomfetch.xposed
  */
 object DownloadInterceptPolicy {
 
-    const val HOST_PACKAGE = "com.neuromaniac.phantomfetch"
+    const val HOST_PACKAGE = "io.github.neuromaniacai.phantomfetch"
     const val SENTINEL_URI = "non-dwnldmngr-download-dont-retry2download"
 
     // Android DownloadManager.Request destination constants

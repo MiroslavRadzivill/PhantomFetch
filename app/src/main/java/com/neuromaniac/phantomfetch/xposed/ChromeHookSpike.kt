@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference
 object ChromeHookSpike {
     const val CHROME_PKG = "com.android.chrome"
     private const val TAG = "PF-ChromeHook"
-    private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
+    private val BRIDGE_URI: Uri = Uri.parse("content://io.github.neuromaniacai.phantomfetch.bridge")
 
     private const val BUNDLE_UTILS = "org.chromium.base.BundleUtils"
     private const val DOWNLOAD_INFO = "org.chromium.chrome.browser.download.DownloadInfo"

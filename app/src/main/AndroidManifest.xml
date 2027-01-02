@@ -112,12 +112,12 @@
 
         <provider
             android:name=".service.FetchBridgeProvider"
-            android:authorities="com.neuromaniac.phantomfetch.bridge"
+            android:authorities="io.github.neuromaniacai.phantomfetch.bridge"
             android:exported="true" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.neuromaniac.phantomfetch.fileprovider"
+            android:authorities="io.github.neuromaniacai.phantomfetch.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

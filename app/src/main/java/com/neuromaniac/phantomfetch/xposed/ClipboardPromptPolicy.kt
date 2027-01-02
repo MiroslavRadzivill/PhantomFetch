@@ -6,7 +6,7 @@ package com.neuromaniac.phantomfetch.xposed
  */
 object ClipboardPromptPolicy {
 
-    const val HOST_PACKAGE = "com.neuromaniac.phantomfetch"
+    const val HOST_PACKAGE = "io.github.neuromaniacai.phantomfetch"
     const val DEDUP_WINDOW_MS = 60_000L
 
     private val URL_REGEX = Regex("""https?://[^\s"'<>)\]]+""", RegexOption.IGNORE_CASE)

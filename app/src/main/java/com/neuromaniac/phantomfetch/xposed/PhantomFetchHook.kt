@@ -30,7 +30,7 @@ private const val PROVIDER_CLASS = "com.android.providers.downloads.DownloadProv
 private const val HELPERS_CLASS = "com.android.providers.downloads.Helpers"
 private const val JOB_SERVICE_CLASS = "com.android.providers.downloads.DownloadJobService"
 private val ALL_DOWNLOADS_URI: Uri = Uri.parse("content://downloads/all_downloads")
-private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
+private val BRIDGE_URI: Uri = Uri.parse("content://io.github.neuromaniacai.phantomfetch.bridge")
 
 private const val CONFIG_CACHE_TTL_MS = 5_000L
 private const val CONFIG_TIMEOUT_MS = 800L

@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private const val TAG = "PhantomFetchClip"
-private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
+private val BRIDGE_URI: Uri = Uri.parse("content://io.github.neuromaniacai.phantomfetch.bridge")
 
 /**
  * Hooks ClipboardService.setPrimaryClip inside system_server ("android") so copying a

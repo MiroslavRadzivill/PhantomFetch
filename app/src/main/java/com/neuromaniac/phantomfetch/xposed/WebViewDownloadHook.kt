@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal object WebViewDownloadHook {
     private const val TAG = "PF-WebViewHook"
-    private val BRIDGE_URI: Uri = Uri.parse("content://com.neuromaniac.phantomfetch.bridge")
+    private val BRIDGE_URI: Uri = Uri.parse("content://io.github.neuromaniacai.phantomfetch.bridge")
     private const val CONFIG_TTL_MS = 3_000L
 
     private val installed = AtomicBoolean(false)

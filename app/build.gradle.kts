@@ -20,11 +20,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.neuromaniac.phantomfetch"
+        applicationId = "io.github.neuromaniacai.phantomfetch"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "3.5.0"
+        versionCode = 32
+        versionName = "4.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
