@@ -93,7 +93,7 @@ internal object WebViewDownloadHook {
                 keep()
                 return
             }
-            val referer = runCatching { webView.url }.getOrNull().orEmpty()
+            val referer = runCatching { webView?.url }.getOrNull().orEmpty()
             val cookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty()
             val fileName = if (!contentDisposition.isNullOrBlank()) {
                 runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrDefault("")
