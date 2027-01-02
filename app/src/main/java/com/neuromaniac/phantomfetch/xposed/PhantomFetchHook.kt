@@ -70,7 +70,7 @@ class PhantomFetchHook : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         currentProcessName = param.processName
-        if (currentProcessName.startsWith("${ChromeHookSpike.CHROME_PKG}:")) {
+        if (ChromeInterceptPolicy.ALLOWED_BROWSER_PKGS.any { currentProcessName.startsWith("$it:") }) {
             return
         }
         log(Log.INFO, TAG, "Loaded in ${param.processName} (api=$apiVersion)")
@@ -82,9 +82,10 @@ class PhantomFetchHook : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName == ChromeHookSpike.CHROME_PKG) {
-            if (currentProcessName == ChromeHookSpike.CHROME_PKG) {
-                ChromeHookSpike.installBaseHooks(this, param.classLoader)
+        if (param.packageName in ChromeInterceptPolicy.ALLOWED_BROWSER_PKGS) {
+            if (currentProcessName == param.packageName) {
+                ChromeHookSpike.installBaseHooks(this, param.classLoader, param.packageName)
+                WebViewDownloadHook.install(this, param.packageName)
             }
             return
         }

@@ -45,8 +45,8 @@ class FetchBridgeProvider : ContentProvider() {
         val isTrustedCore = callerUid == android.os.Process.myUid() ||
             callerUid == android.os.Process.SYSTEM_UID ||
             ctx.packageManager.getPackagesForUid(callerUid)?.contains(DOWNLOAD_PROVIDER_PKG) == true
-        val isVerifiedChrome = !isTrustedCore && isVerifiedChromeUid(ctx, callerUid)
-        val chromeAllowed = isVerifiedChrome && (
+        val browserPkg = if (!isTrustedCore) verifiedBrowserPackage(ctx, callerUid) else null
+        val browserAllowed = browserPkg != null && (
             method == "record_hook_event" ||
                 method == "record_chrome_meta" ||
                 method == "get_config" ||
@@ -54,7 +54,7 @@ class FetchBridgeProvider : ContentProvider() {
                 method == "get_task_state" ||
                 method == "adopt_chrome_download"
             )
-        if (!isTrustedCore && !chromeAllowed) {
+        if (!isTrustedCore && !browserAllowed) {
             return Bundle().apply {
                 putBoolean("accepted", false)
                 putString("reason", "caller_denied:uid=$callerUid")
@@ -79,15 +79,19 @@ class FetchBridgeProvider : ContentProvider() {
             "enqueue" -> handleDirectEnqueue(
                 app = app,
                 extras = extras,
-                forcedSourcePkg = if (isVerifiedChrome) com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG else null,
-                requireHttpOnly = isVerifiedChrome,
+                forcedSourcePkg = browserPkg,
+                requireHttpOnly = browserPkg != null,
             )
             "get_task_state" -> handleGetTaskState(
                 app = app,
                 extras = extras,
-                restrictToSourcePkg = if (isVerifiedChrome) com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG else null,
+                restrictToSourcePkg = browserPkg,
             )
-            "adopt_chrome_download" -> handleAdoptChromeDownload(app, extras)
+            "adopt_chrome_download" -> handleAdoptChromeDownload(
+                app = app,
+                extras = extras,
+                forcedSourcePkg = browserPkg,
+            )
             "clipboard_prompt" -> handleClipboardPrompt(app, extras)
             "record_hook_event" -> {
                 val msg = extras?.getString("msg")?.takeIf { it.isNotBlank() }
@@ -103,24 +107,30 @@ class FetchBridgeProvider : ContentProvider() {
         }
     }
 
-    private fun isVerifiedChromeUid(ctx: Context, uid: Int): Boolean {
-        val pkgs = ctx.packageManager.getPackagesForUid(uid) ?: return false
-        if (com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG !in pkgs) return false
-        val cached = verifiedChromeUid.get()
-        if (cached == uid) return true
-        val ok = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            runCatching {
-                ctx.packageManager.hasSigningCertificate(
-                    com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG,
-                    CHROME_CERT_SHA256,
-                    android.content.pm.PackageManager.CERT_INPUT_SHA256,
-                )
-            }.getOrDefault(false)
-        } else {
-            false
+    private fun verifiedBrowserPackage(ctx: Context, uid: Int): String? {
+        val pkgs = ctx.packageManager.getPackagesForUid(uid) ?: return null
+        val chromePkg = com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG
+        if (chromePkg in pkgs) {
+            val cached = verifiedChromeUid.get()
+            if (cached == uid) return chromePkg
+            val ok = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                runCatching {
+                    ctx.packageManager.hasSigningCertificate(
+                        chromePkg,
+                        CHROME_CERT_SHA256,
+                        android.content.pm.PackageManager.CERT_INPUT_SHA256,
+                    )
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (ok) {
+                verifiedChromeUid.set(uid)
+                return chromePkg
+            }
+            return null
         }
-        if (ok) verifiedChromeUid.set(uid)
-        return ok
+        return pkgs.firstOrNull { it in com.neuromaniac.phantomfetch.xposed.ChromeInterceptPolicy.ALLOWED_BROWSER_PKGS }
     }
 
     private fun handleClipboardPrompt(app: PhantomFetchApp, extras: Bundle?): Bundle {
@@ -324,7 +334,11 @@ class FetchBridgeProvider : ContentProvider() {
         }
     }
 
-    private fun handleAdoptChromeDownload(app: PhantomFetchApp, extras: Bundle?): Bundle {
+    private fun handleAdoptChromeDownload(
+        app: PhantomFetchApp,
+        extras: Bundle?,
+        forcedSourcePkg: String? = null,
+    ): Bundle {
         if (!app.prefs.current().chromeAdoptEnabled) {
             return Bundle().apply {
                 putBoolean("adopted", false)
@@ -418,7 +432,7 @@ class FetchBridgeProvider : ContentProvider() {
                 canonicalUrl = canonicalizeUrl(safeUrl),
                 fileName = fileName,
                 mimeType = resolvedMime,
-                sourcePackage = com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG,
+                sourcePackage = forcedSourcePkg ?: com.neuromaniac.phantomfetch.xposed.ChromeHookSpike.CHROME_PKG,
                 subDir = subDir,
                 partPath = "",
                 publishedUri = contentUri,

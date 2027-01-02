@@ -65,6 +65,7 @@ For `aria2` and `max`, supply `-Paria2JniLibs=<dir>` built via `scripts/build-ar
 - Embedded `aria2-next` 3.1.3 JNI adapted from [DLManagerEnhance](https://github.com/peacegm365/DLManagerEnhance) (MIT).
 - `yt-dlp` & FFmpeg integration powered by [youtubedl-android](https://github.com/yausername/youtubedl-android).
 - Hook API powered by [libxposed](https://github.com/libxposed/api).
+- Chromium cookie/UA extraction (`Cookies` DB snapshot + `v10` AES-128-CBC + `DexProbe`), `POST` navigation guard, multi-browser support (Brave, Cromite, Vivaldi, Kiwi, Thorium, Edge), and WebView download interception adapted from [Najip/DownRoute](https://github.com/Najip/DownRoute) (GPL-3.0).
 
 ---
 
@@ -96,9 +97,17 @@ For `aria2` and `max`, supply `-Paria2JniLibs=<dir>` built via `scripts/build-ar
 - Добавлены **раздел «Движок и yt-dlp»** в настройках, **переключатель игнорирования SSL для `yt-dlp`**, кнопка **«Докачать yt-dlp»** прямо в окне ошибки `ShareActivity` и обновление **`yt-dlp`** в `DiagnosticsSheet`.
 - Добавлена лицензия **GPL-3.0** и автопроверка контрольных сумм SHA-256 при докачке сборки.
 
-### Лицензия
+### Что нового в v3.5.0
 
-GPL-3.0 — см. [LICENSE](LICENSE).
+- **Авторизованные загрузки из Chromium:** безопасное извлечение куки (копия `Cookies` SQLite + расшифровка `v10` AES-128-CBC с SHA-256 v24+ и RFC 6265, без инициализации WebView) + сброс pending-куки (`DexProbe`) + reduced `User-Agent`.
+- **Защита от перехвата `POST`-форм** (`NavigationHandle.isPost`, LRU 120 с) — ответы на отправку форм остаются в браузере.
+- **Мульти-браузерность:** снята привязка только к `com.android.chrome` — добавлена поддержка **Brave, Cromite, Vivaldi, Kiwi, Thorium, Edge** и **WebView-браузеров** (**DuckDuckGo, Via, FOSS Browser**).
+- **Чище UX при перехвате:** отложенный `DuplicateDownloadDialogBridge` и подавление `openDownloadsPage(kExternalApp)` во время активного диалога.
+- **9 языков UI** (начиная с `v3.4.0`): EN, RU, VI, IN, ZH-rCN, ES, PT-rBR, DE, FR.
+
+### Лицензия и благодарности
+
+GPL-3.0 — см. [LICENSE](LICENSE). Логика извлечения куки Chromium, DEX-сканера сброса pending cookies, `POST`-защиты и WebView-перехвата адаптирована из [Najip/DownRoute](https://github.com/Najip/DownRoute) (GPL-3.0).
 
 ---
 

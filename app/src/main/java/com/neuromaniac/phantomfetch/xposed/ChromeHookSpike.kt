@@ -61,7 +61,11 @@ object ChromeHookSpike {
     private const val DOWNLOAD_CONTROLLER = "org.chromium.chrome.browser.download.DownloadController"
     private const val DANGEROUS_DIALOG = "org.chromium.chrome.browser.download.DangerousDownloadDialogBridge"
     private const val DOWNLOAD_DIALOG = "org.chromium.chrome.browser.download.DownloadDialogBridge"
+    private const val DUPLICATE_DIALOG = "org.chromium.chrome.browser.download.DuplicateDownloadDialogBridge"
+    private const val NAVIGATION_HANDLE = "org.chromium.content_public.browser.NavigationHandle"
     private const val DOWNLOAD_BROADCAST_MGR = "org.chromium.chrome.browser.download.DownloadBroadcastManager"
+    private const val DOWNLOAD_OPEN_SOURCE_EXTERNAL_APP = 15
+    private const val POST_MEMORY_MS = 120_000L
 
     // Verified literals from Chromium DownloadNotificationService.java & LegacyHelpers.java
     private const val ACTION_CHROME_PAUSE = "org.chromium.chrome.browser.download.DOWNLOAD_PAUSE"
@@ -144,10 +148,19 @@ object ChromeHookSpike {
 
     private val cachedConfig = AtomicReference(ChromeInterceptPolicy.ChromeConfig())
     private val cachedConfigAtMs = AtomicLong(0L)
+    @Volatile private var targetPkg: String = CHROME_PKG
+    @Volatile private var splitClassLoaderRef: ClassLoader? = null
+    private val navHandleUrls = Collections.synchronizedMap(java.util.WeakHashMap<Any, String>())
+    private val recentPostUrls = object : LinkedHashMap<String, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 32
+    }
 
-    fun installBaseHooks(module: XposedModule, baseClassLoader: ClassLoader) {
+    fun isSplitActive(): Boolean = splitHooksInstalled.get()
+
+    fun installBaseHooks(module: XposedModule, baseClassLoader: ClassLoader, packageName: String = CHROME_PKG) {
         if (!baseHooksInstalled.compareAndSet(false, true)) return
-        module.log(Log.INFO, TAG, "installBaseHooks in $CHROME_PKG")
+        targetPkg = packageName
+        module.log(Log.INFO, TAG, "installBaseHooks in $targetPkg")
 
         // Path A (primary): BundleUtils.createIsolatedSplitContext(Context, String)
         runCatching {
@@ -321,9 +334,11 @@ object ChromeHookSpike {
             return
         }
         splitHooksInstalled.set(true)
+        splitClassLoaderRef = splitCl
         captureContext(context)
+        ChromiumSessionHelper.warmUp(module, context)
 
-        val pkgInfo = runCatching { context.packageManager.getPackageInfo(CHROME_PKG, 0) }.getOrNull()
+        val pkgInfo = runCatching { context.packageManager.getPackageInfo(targetPkg, 0) }.getOrNull()
         val verName = pkgInfo?.versionName ?: "?"
         val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             pkgInfo?.longVersionCode ?: -1L
@@ -415,12 +430,23 @@ object ChromeHookSpike {
                                 state = state,
                                 isIncognito = isIncognito,
                                 isTransient = isTransient,
+                                isPost = wasFormPost(urlStr) || wasFormPost(origStr),
                             )
                             handleFreshDownload(module, candidate)
                         }
                     }
                 } else {
-                    emit(module, "chrome DI unexpected argc=${args.size} sig=${sig(method)}")
+                    parseCreateDownloadInfoFallback(module, method, args)?.let { candidate ->
+                        if (candidate.state == 0 && !candidate.isTransient && !candidate.isIncognito &&
+                            candidate.guid.isNotBlank() && candidate.bytesReceived == 0L
+                        ) {
+                            val dedupKey = "${candidate.guid}:${candidate.state}:false:false"
+                            if (seenGuidStates.size > 300) seenGuidStates.clear()
+                            if (seenGuidStates.add(dedupKey)) {
+                                handleFreshDownload(module, candidate)
+                            }
+                        }
+                    } ?: emit(module, "chrome DI unexpected argc=${args.size} sig=${sig(method)}")
                 }
             } catch (t: Throwable) {
                 module.log(Log.WARN, TAG, "DI hook err: ${t.message}")
@@ -476,10 +502,47 @@ object ChromeHookSpike {
             emit(module, "chrome dlg=DownloadDialog")
             chain.proceed()
         }
+        hookAllByName(module, splitCl, DUPLICATE_DIALOG, "showDialog") { method, chain ->
+            val shouldDefer = replayingDownloadDialog.get() != true && (
+                pendingPrompts.isNotEmpty() ||
+                    openDialogs.isNotEmpty() ||
+                    System.currentTimeMillis() < promptInFlightUntilMs.get()
+                )
+            if (shouldDefer) {
+                val bridge = chain.thisObject
+                if (bridge != null) {
+                    deferredDownloadDialogs.add(
+                        DeferredDialog(
+                            bridgeRef = WeakReference(bridge),
+                            method = method,
+                            args = chain.args.toTypedArray(),
+                        ),
+                    )
+                    emit(module, "chrome dlg=DuplicateDialog deferred")
+                    return@hookAllByName null
+                }
+            }
+            emit(module, "chrome dlg=DuplicateDialog")
+            chain.proceed()
+        }
+        hookAllByName(module, splitCl, DOWNLOAD_MANAGER_SVC, "openDownloadsPage") { method, chain ->
+            val params = method.parameterTypes
+            val src = chain.args.lastOrNull() as? Int
+            val handling = pendingPrompts.isNotEmpty() || openDialogs.isNotEmpty() ||
+                System.currentTimeMillis() < promptInFlightUntilMs.get()
+            if (params.isNotEmpty() && params.last() == Int::class.javaPrimitiveType &&
+                src == DOWNLOAD_OPEN_SOURCE_EXTERNAL_APP && handling
+            ) {
+                emit(module, "chrome openDownloadsPage suppressed")
+                return@hookAllByName null
+            }
+            chain.proceed()
+        }
         hookAllByName(module, splitCl, DANGEROUS_DIALOG, "showDialog") { _, chain ->
             emit(module, "chrome dlg=DangerousDialog")
             chain.proceed()
         }
+        installPostNavigationGuard(module, splitCl)
         hookAllByName(module, splitCl, DOWNLOAD_COLLECTION, "publishDownload") { _, chain ->
             val res = chain.proceed()
             try {
@@ -863,10 +926,22 @@ object ChromeHookSpike {
                 resumeWithToast(module, c.guid, "PhantomFetch недоступен — качаю в Chrome")
                 return@submit
             }
+            val session = appContextRef.get()?.let { appCtx ->
+                ChromiumSessionHelper.readSession(
+                    module = module,
+                    appContext = appCtx,
+                    activity = activeActivityRef.get()?.get(),
+                    classLoader = splitClassLoaderRef,
+                    url = c.url,
+                    isIncognito = c.isIncognito,
+                )
+            }
             val headers = JSONObject().apply {
                 if (c.referrer.startsWith("http://") || c.referrer.startsWith("https://")) {
                     put("Referer", c.referrer)
                 }
+                session?.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                session?.cookies?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
             }
             val resp = runCatching {
                 resolver.call(
@@ -878,7 +953,7 @@ object ChromeHookSpike {
                         putString("original_url", c.originalUrl)
                         putString("title", c.fileName)
                         putString("mime_type", c.mimeType)
-                        putString("source_pkg", CHROME_PKG)
+                        putString("source_pkg", targetPkg)
                         putString("headers_json", headers.toString())
                     },
                 )
@@ -894,7 +969,7 @@ object ChromeHookSpike {
             }
 
             showToast("Передано в PhantomFetch")
-            emit(module, "chrome handoff ok id=${taskId.take(8)} name=${short(c.fileName, 26)}")
+            emit(module, "chrome handoff ok id=${taskId.take(8)} pkg=$targetPkg ck=${session?.cookieCount ?: 0} ua=${if (!session?.userAgent.isNullOrBlank()) 1 else 0} name=${short(c.fileName, 22)}")
 
             // Keep Chrome paused briefly and verify task didn't immediately hit HTTP 401/403.
             scheduler.schedule({
@@ -994,7 +1069,7 @@ object ChromeHookSpike {
         }
         val ok = runCatching {
             val intent = Intent(action).apply {
-                component = ComponentName(CHROME_PKG, DOWNLOAD_BROADCAST_MGR)
+                component = ComponentName(targetPkg, DOWNLOAD_BROADCAST_MGR)
                 putExtra(EXTRA_CONTENTID_NS, LEGACY_DOWNLOAD_NS)
                 putExtra(EXTRA_CONTENTID_ID, guid)
                 putExtra(EXTRA_IS_OTR, false)
@@ -1040,6 +1115,7 @@ object ChromeHookSpike {
                         putString("title", meta?.name.orEmpty())
                         putString("mime_type", meta?.mime.orEmpty())
                         putString("url", meta?.origUrl.orEmpty())
+                        putString("source_pkg", targetPkg)
                         putLong("bytes_total", bytesTotal)
                         putBoolean("update_only", updateOnly)
                     },
@@ -1172,6 +1248,138 @@ object ChromeHookSpike {
             return bestVal
         }
         return ""
+    }
+
+    /**
+     * Tracks POST navigations via NavigationHandle (adapted from Najip/DownRoute, GPL-3.0).
+     * Downloads returned from form submissions cannot be re-fetched with GET.
+     */
+    private fun installPostNavigationGuard(module: XposedModule, cl: ClassLoader) {
+        runCatching {
+            val handleCls = cl.loadClass(NAVIGATION_HANDLE)
+            val startMethod = handleCls.declaredMethods.filter { it.name == "didStart" }
+                .maxByOrNull { it.parameterTypes.size }
+                ?: handleCls.declaredMethods.filter { it.name == "initialize" }
+                    .maxByOrNull { it.parameterTypes.size }
+                ?: return
+            val urlInStart = startMethod.name == "initialize"
+            val types = startMethod.parameterTypes
+            val postIdx = ChromiumCookieRules.postFlagIndex(types.map { it.simpleName })
+            if (postIdx < 0) return
+            val gurlIdx = types.indexOfFirst { it.simpleName == "GURL" }
+            if (!urlInStart) {
+                for (ctor in handleCls.declaredConstructors) {
+                    val cg = ctor.parameterTypes.indexOfFirst { it.simpleName == "GURL" }
+                    if (cg < 0) continue
+                    module.hook(ctor)
+                        .setId("phantomfetch.chrome.navhandle.ctor.${ctor.parameterTypes.size}")
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept { chain ->
+                            val out = chain.proceed()
+                            runCatching {
+                                val u = extractGurl(module, chain.args.getOrNull(cg))
+                                val self = chain.thisObject
+                                if (u.isNotBlank() && self != null) navHandleUrls[self] = u
+                            }
+                            out
+                        }
+                }
+            }
+            module.hook(startMethod)
+                .setId("phantomfetch.chrome.navhandle.${startMethod.name}")
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    runCatching {
+                        val isPost = chain.args.getOrNull(postIdx) == true
+                        if (isPost) {
+                            val u = if (urlInStart && gurlIdx >= 0) {
+                                extractGurl(module, chain.args.getOrNull(gurlIdx))
+                            } else {
+                                chain.thisObject?.let { navHandleUrls[it] }.orEmpty()
+                            }
+                            if (u.isNotBlank()) {
+                                synchronized(recentPostUrls) {
+                                    recentPostUrls[u] = System.currentTimeMillis()
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            emitMeta(module, "POST_GUARD OK via ${startMethod.name} postIdx=$postIdx")
+        }.onFailure {
+            module.log(Log.INFO, TAG, "POST guard unavailable: ${it.message}")
+        }
+    }
+
+    private fun wasFormPost(url: String): Boolean {
+        if (url.isBlank()) return false
+        synchronized(recentPostUrls) {
+            val t = recentPostUrls[url] ?: return false
+            return System.currentTimeMillis() - t < POST_MEMORY_MS
+        }
+    }
+
+    /**
+     * Type-and-order fallback for createDownloadInfo across Chromium/Brave/Cromite versions
+     * (adapted from Najip/DownRoute ChromiumEngine.parse, GPL-3.0).
+     */
+    private fun parseCreateDownloadInfoFallback(
+        module: XposedModule,
+        method: Method,
+        args: List<Any?>,
+    ): ChromeInterceptPolicy.DownloadCandidate? {
+        val types = method.parameterTypes
+        if (types.isEmpty() || args.isEmpty()) return null
+        val strings = ArrayList<String>()
+        val urls = ArrayList<String>()
+        val longs = ArrayList<Long>()
+        var firstInt = -1
+        var hasOtr = false
+        for (i in 0 until minOf(types.size, args.size)) {
+            val t = types[i]
+            val v = args[i]
+            val simple = t.simpleName
+            when {
+                t == String::class.java -> strings.add(v as? String ?: "")
+                simple == "GURL" -> urls.add(extractGurl(module, v))
+                t == Long::class.javaPrimitiveType -> longs.add(v as? Long ?: -1L)
+                t == Int::class.javaPrimitiveType && firstInt == -1 -> firstInt = v as? Int ?: -1
+                simple.equals("OtrProfileId", ignoreCase = true) -> if (v != null) hasOtr = true
+            }
+        }
+        val guid = strings.getOrNull(0).orEmpty()
+        val fileName = strings.getOrNull(1).orEmpty()
+        val mime: String
+        val url: String
+        val origUrl: String
+        val refUrl: String
+        if (urls.isNotEmpty()) {
+            mime = strings.getOrNull(3).orEmpty()
+            url = urls.getOrNull(0).orEmpty()
+            origUrl = urls.getOrNull(1).orEmpty()
+            refUrl = urls.getOrNull(2).orEmpty()
+        } else {
+            url = strings.getOrNull(3).orEmpty()
+            mime = strings.getOrNull(4).orEmpty()
+            origUrl = strings.getOrNull(5).orEmpty()
+            refUrl = strings.getOrNull(6).orEmpty()
+        }
+        if (guid.isBlank() || url.isBlank()) return null
+        return ChromeInterceptPolicy.DownloadCandidate(
+            guid = guid,
+            url = url,
+            originalUrl = origUrl,
+            referrer = refUrl,
+            fileName = fileName.ifBlank { pendingNamesByUrl[url] ?: pendingNamesByUrl[origUrl].orEmpty() },
+            mimeType = mime,
+            bytesReceived = longs.getOrNull(0) ?: -1L,
+            bytesTotal = longs.getOrNull(1) ?: -1L,
+            state = firstInt,
+            isIncognito = hasOtr,
+            isTransient = false,
+            isPost = wasFormPost(url) || wasFormPost(origUrl),
+        )
     }
 
     private fun isUrlLike(v: String): Boolean =

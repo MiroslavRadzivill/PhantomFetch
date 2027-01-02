@@ -11,6 +11,21 @@ object ChromeInterceptPolicy {
 
     const val IMAGE_MIN_SIZE_BYTES = 512L * 1024L
 
+    val ALLOWED_BROWSER_PKGS: Set<String> = setOf(
+        "com.android.chrome",
+        "com.brave.browser",
+        "com.brave.browser_beta",
+        "com.brave.browser_nightly",
+        "org.cromite.cromite",
+        "com.vivaldi.browser",
+        "com.kiwibrowser.browser",
+        "org.chromium.thorium",
+        "com.microsoft.emmx",
+        "com.duckduckgo.mobile.android",
+        "mark.via.gp",
+        "de.baumann.browser",
+    )
+
     data class ChromeConfig(
         val interceptEnabled: Boolean = false,
         val chromeEnabled: Boolean = false,
@@ -31,6 +46,7 @@ object ChromeInterceptPolicy {
         val state: Int,
         val isIncognito: Boolean,
         val isTransient: Boolean,
+        val isPost: Boolean = false,
     )
 
     /**
@@ -49,6 +65,7 @@ object ChromeInterceptPolicy {
         if (c.bytesReceived != 0L) return "already_started"
         if (c.isTransient) return "transient"
         if (c.isIncognito) return "incognito"
+        if (c.isPost) return "form_post"
         val lowerUrl = c.url.lowercase(Locale.ROOT)
         if (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://")) {
             return "non_http"
